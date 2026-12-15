@@ -71,7 +71,25 @@ conéctate por SSH y escribe `arecord -l`, o mira la lista de la página AUDIO �
 `./granubrick --list` muestra las entradas y salidas que ve, y el log queda en `granubrick.log`.
 Si notas cortes, sube el búfer: `./granubrick --buffer 512` (por defecto 256 muestras, unos 5 ms).
 
-## Instalación
+## Instalación en Knulli
+
+1. Apaga la consola y saca la SD (o entra por red: `\\KNULLI\share` en Windows, `smb://knulli` en Mac/Linux).
+2. Copia a la carpeta `roms/ports/` de la SD:
+   - `port/GranuBrick.sh`
+   - `port/GranuBrick.sh.keys` (MENU/hotkey + START cierra la app)
+   - `port/GranuBrick-diagnostico.sh`
+   - la carpeta `port/granubrick/` entera
+3. En la consola: menú principal → START → *Game settings* → *Update gamelists* (o reinicia).
+   Aparecen en **Ports**.
+4. Si vas a usar una interfaz USB, enchúfala (con adaptador OTG) **antes** de abrir la app.
+5. Abre primero **GranuBrick-diagnostico**: se cierra solo a los pocos segundos y deja
+   `roms/ports/granubrick/diagnostico.txt` con las entradas de audio, los mandos y una prueba de
+   grabación de 2 s. Si algo falla, mándame ese archivo.
+
+También puedes entrar por SSH (`ssh root@knulli`, contraseña de fábrica `linux`) y lanzar
+`/userdata/roms/ports/GranuBrick.sh` para ver los mensajes.
+
+## Instalación en otros firmwares
 
 El binario ya compilado está en [`port/granubrick/granubrick`](port/granubrick/granubrick)
 (ARM64, glibc ≥ 2.17, usa la `libSDL2-2.0.so.0` del firmware). Según el firmware:
