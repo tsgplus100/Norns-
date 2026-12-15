@@ -1,15 +1,25 @@
--- ESPEJO 1.0
+-- ESPEJO 1.1
 -- escucha la entrada de audio,
 -- reconoce la nota que suena
 -- y responde con un sonido
 -- del banco que tenga la
 -- misma nota
 --
+-- dos modos:
+-- DISPARO  cada nota dispara
+--          un sonido
+-- DRONE    cada nota que se
+--          sostiene abre una capa
+--          que suena en loop y se
+--          funde lentamente
+--
 -- E1 volumen
 -- E2 umbral de entrada
 -- E3 modo de coincidencia
+-- K1 + E3 DISPARO / DRONE
 -- K2 escuchar on/off
--- K3 repetir la última nota
+-- K3 DISPARO: repetir la nota
+--    DRONE: apagar las capas
 --
 -- el banco es una carpeta con
 -- archivos de audio que llevan
@@ -49,6 +59,7 @@ local PERIODO_POLL = 0.02  -- cada cuánto se lee el tono de entrada
 local MIN_ENTRE_DISPAROS = 0.06
 
 local MODOS = { "EXACTA", "OCTAVA", "CERCANA" }
+local MODOS_JUEGO = { "DISPARO", "DRONE" }
 local REATAQUE = { 0, 1.5, 2, 3, 4 }
 
 -- ===========================================================================
@@ -82,6 +93,11 @@ local midi_nota_activa = nil
 
 local polls = {}
 local pantalla
+local k1 = false
+
+-- DRONE: capas[v] = { nota, desde, sonido, transp, apagando, hasta }
+local capas = {}
+local silencio_desde = nil
 
 -- ===========================================================================
 -- NOTAS
@@ -262,6 +278,9 @@ local function disparar(nota, nivel_entrada)
   local v = voz_siguiente
   softcut.level_slew_time(v, 0.005)
   softcut.buffer(v, s.buf)
+  softcut.loop(v, 0)
+  softcut.fade_time(v, 0.005)
+  softcut.pan(v, 0)
   softcut.loop_start(v, s.inicio)
   softcut.loop_end(v, s.inicio + s.dur)
   softcut.rate(v, rate)
@@ -271,6 +290,162 @@ local function disparar(nota, nivel_entrada)
 
   ultimo_sonido = s
   ultimo_transp = transp
+end
+
+-- ===========================================================================
+-- DRONE
+-- ===========================================================================
+-- cada capa es una voz de softcut sonando en loop. una nota sostenida
+-- el tiempo suficiente abre una capa; si ya hay demasiadas, la más
+-- antigua se funde y deja su lugar.
+
+local function es_drone() return params:get("modo") == 2 end
+
+local function midi_on(nota, vel)
+  if midi_out and params:get("midi_salida") == 2 then
+    midi_out:note_on(nota, vel, params:get("midi_canal"))
+  end
+end
+
+local function midi_off(nota)
+  if midi_out and params:get("midi_salida") == 2 then
+    midi_out:note_off(nota, 0, params:get("midi_canal"))
+  end
+end
+
+-- las capas que suenan, de la más antigua a la más nueva
+local function capas_activas()
+  local l = {}
+  for v = 1, MAX_VOCES do
+    if capas[v] and not capas[v].apagando then table.insert(l, v) end
+  end
+  table.sort(l, function(a, b) return capas[a].desde < capas[b].desde end)
+  return l
+end
+
+local function apagar_capa(v)
+  local c = capas[v]
+  if not c or c.apagando then return end
+  local t = params:get("caida")
+  softcut.level_slew_time(v, t)
+  softcut.level(v, 0)
+  c.apagando = true
+  c.hasta = util.time() + t
+  midi_off(c.nota)
+end
+
+local function apagar_drone()
+  for v = 1, MAX_VOCES do apagar_capa(v) end
+end
+
+-- una voz libre, o la que está por terminar de apagarse
+local function voz_libre()
+  local mejor, fin = nil, math.huge
+  for v = 1, MAX_VOCES do
+    local c = capas[v]
+    if not c then return v end
+    if c.apagando and c.hasta < fin then mejor, fin = v, c.hasta end
+  end
+  return mejor
+end
+
+local function drone_nota(nota, nivel_entrada)
+  nota = util.clamp(nota, 0, 127)
+  ultima_objetivo = nota
+
+  -- si esa nota ya suena, solo se renueva (pasa a ser la más nueva)
+  for v = 1, MAX_VOCES do
+    local c = capas[v]
+    if c and not c.apagando and c.nota == nota then
+      c.desde = util.time()
+      return
+    end
+  end
+
+  local s = buscar(nota)
+  if not s then
+    mensaje = "no hay " .. nombre_nota(nota)
+    return
+  end
+  mensaje = ""
+
+  -- dejar sitio: se funde la capa más antigua
+  local activas = capas_activas()
+  while #activas >= params:get("capas") do
+    apagar_capa(table.remove(activas, 1))
+  end
+
+  local v = voz_libre()
+  if not v then return end
+
+  local din = params:get("dinamica")
+  local fuerza = util.clamp(nivel_entrada / 0.3, 0, 1)
+  local nivel = params:get("volumen") * (1 - din + din * fuerza)
+    / math.sqrt(params:get("capas"))
+
+  local transp = (params:get("coincidencia") == 3) and (nota - s.nota) or 0
+  -- deriva: cada capa un poco desafinada al azar, para que respire
+  local deriva = (math.random() * 2 - 1) * params:get("deriva") / 100
+  local rate = 2 ^ ((transp + deriva) / 12) * s.sr / TASA_SOFTCUT
+
+  -- el loop salta el ataque del sonido y se cruza en sus bordes
+  local ini = s.inicio + s.dur * params:get("inicio_loop")
+  local fin = s.inicio + s.dur
+  softcut.buffer(v, s.buf)
+  softcut.loop(v, 1)
+  softcut.loop_start(v, ini)
+  softcut.loop_end(v, fin)
+  softcut.fade_time(v, math.min(params:get("cruce"), (fin - ini) / 3))
+  softcut.rate(v, rate)
+  softcut.pan(v, (math.random() * 2 - 1) * params:get("abrir"))
+  softcut.position(v, ini)
+  softcut.play(v, 1)
+  softcut.level_slew_time(v, params:get("ataque"))
+  softcut.level(v, nivel)
+
+  capas[v] = { nota = nota, desde = util.time(), sonido = s, transp = transp }
+  ultimo_sonido = s
+  ultimo_transp = transp
+  midi_on(nota, math.floor(util.clamp(fuerza * 127, 1, 127)))
+end
+
+-- se llama 15 veces por segundo: libera voces apagadas y
+-- funde el drone si la entrada lleva un rato en silencio
+local function revisar_capas()
+  local ahora = util.time()
+  for v = 1, MAX_VOCES do
+    local c = capas[v]
+    if c and c.apagando and ahora >= c.hasta then
+      softcut.play(v, 0)
+      capas[v] = nil
+    end
+  end
+  if es_drone() and escuchar and params:get("al_callar") == 2 and silencio_desde
+    and ahora - silencio_desde > params:get("espera") then
+    apagar_drone()
+  end
+end
+
+local function reiniciar_modo()
+  for _, c in pairs(capas) do
+    if not c.apagando then midi_off(c.nota) end
+  end
+  capas = {}
+  callar_todo()
+  midi_soltar()
+  sonando, disparada, candidata, cuenta = false, nil, nil, 0
+  silencio_desde = nil
+  mensaje = ""
+end
+
+local function aplicar_brillo(fc)
+  local abierto = fc >= 17999
+  for v = 1, MAX_VOCES do
+    softcut.post_filter_dry(v, abierto and 1 or 0)
+    softcut.post_filter_lp(v, abierto and 0 or 1)
+    softcut.post_filter_fc(v, fc)
+    softcut.post_filter_rq(v, 1.4)
+  end
 end
 
 -- ===========================================================================
@@ -290,10 +465,11 @@ local function procesar()
   local a = (lado == 3) and math.max(amp[1], amp[2]) or amp[lado]
   local f = (lado == 3) and ((amp[1] >= amp[2]) and hz[1] or hz[2]) or hz[lado]
   local umbral = params:get("umbral")
+  local drone = es_drone()
 
   -- re-ataque: un golpe nuevo sin silencio entre medio (misma nota repetida)
   local ratio = REATAQUE[params:get("reataque")]
-  if sonando and ratio > 0 and a > umbral and a > envolvente * ratio then
+  if not drone and sonando and ratio > 0 and a > umbral and a > envolvente * ratio then
     sonando = false
     disparada = nil
   end
@@ -301,11 +477,20 @@ local function procesar()
 
   -- silencio (con histéresis, para que no tartamudee en el borde)
   if a < umbral * 0.6 then
-    if sonando then fin_de_nota() end
+    if drone then
+      silencio_desde = silencio_desde or util.time()
+    elseif sonando then
+      fin_de_nota()
+    end
     candidata, cuenta = nil, 0
     return
   end
-  if not sonando and a < umbral then return end
+  if drone then
+    if a < umbral then return end
+    silencio_desde = nil
+  elseif not sonando and a < umbral then
+    return
+  end
   if not f or f < 20 then return end
 
   local m = hz_a_midi(f)
@@ -321,6 +506,16 @@ local function procesar()
   else
     candidata, cuenta = nota, 1
   end
+
+  -- DRONE: la nota tiene que sostenerse "fijar" segundos para abrir capa
+  if drone then
+    local necesarias = math.max(1, math.floor(params:get("fijar") / PERIODO_POLL + 0.5))
+    if cuenta == necesarias then
+      drone_nota(nota + params:get("transponer"), a)
+    end
+    return
+  end
+
   if cuenta < params:get("estabilidad") then return end
 
   local ahora = util.time()
@@ -356,6 +551,9 @@ end
 local function agregar_parametros()
   params:add_separator("ESPEJO")
 
+  params:add_option("modo", "modo", MODOS_JUEGO, 1)
+  params:set_action("modo", function() reiniciar_modo() end)
+
   params:add_file("banco", "banco", BANCO_POR_DEFECTO)
   params:set_action("banco", function(ruta)
     if not ruta or ruta == "" or ruta == "-" or ruta == "cancel" then return end
@@ -377,7 +575,7 @@ local function agregar_parametros()
   params:add_option("seguir", "seguir cambios", { "no", "sí" }, 2)
   params:add_option("reataque", "re-ataque", { "off", "x1.5", "x2", "x3", "x4" }, 3)
 
-  params:add_group("SALIDA", 7)
+  params:add_group("SALIDA", 8)
   params:add_option("coincidencia", "coincidencia", MODOS, 3)
   params:add_number("transponer", "transponer", -36, 36, 0,
     function(p) local x = p:get(); return (x > 0 and "+" or "") .. x .. " st" end)
@@ -387,6 +585,29 @@ local function agregar_parametros()
   params:add_option("soltar", "cortar al callar", { "no", "sí" }, 1)
   params:add_control("soltar_tiempo", "tiempo de corte",
     controlspec.new(0.01, 4, "exp", 0, 0.3, "s"))
+  params:add_control("brillo", "brillo",
+    controlspec.new(100, 18000, "exp", 0, 18000, "hz"))
+  params:set_action("brillo", function(x) aplicar_brillo(x) end)
+
+  params:add_group("DRONE", 10)
+  params:add_number("capas", "capas", 1, MAX_VOCES - 1, 3)
+  params:add_control("fijar", "tiempo para fijar",
+    controlspec.new(0.1, 5, "exp", 0, 0.8, "s"))
+  params:add_control("ataque", "ataque",
+    controlspec.new(0.05, 20, "exp", 0, 4, "s"))
+  params:add_control("caida", "caída",
+    controlspec.new(0.05, 30, "exp", 0, 8, "s"))
+  params:add_control("inicio_loop", "inicio del loop",
+    controlspec.new(0, 0.9, "lin", 0, 0.2, ""))
+  params:add_control("cruce", "cruce del loop",
+    controlspec.new(0.01, 2, "exp", 0, 0.5, "s"))
+  params:add_control("deriva", "deriva",
+    controlspec.new(0, 50, "lin", 0, 6, "ct"))
+  params:add_control("abrir", "apertura",
+    controlspec.new(0, 1, "lin", 0, 0.5, ""))
+  params:add_option("al_callar", "al callar", { "sostener", "desvanecer" }, 1)
+  params:add_control("espera", "espera antes de fundir",
+    controlspec.new(0.5, 60, "exp", 0, 4, "s"))
 
   params:add_group("MIDI", 3)
   params:add_option("midi_salida", "salida midi", { "off", "on" }, 1)
@@ -429,7 +650,10 @@ function init()
 
   iniciar_polls()
 
-  pantalla = metro.init(function() redraw() end, 1 / 15)
+  pantalla = metro.init(function()
+    revisar_capas()
+    redraw()
+  end, 1 / 15)
   pantalla:start()
 end
 
@@ -439,17 +663,22 @@ function enc(n, d)
   elseif n == 2 then
     params:delta("umbral", d)
   elseif n == 3 then
-    params:delta("coincidencia", d)
+    if k1 then params:delta("modo", d) else params:delta("coincidencia", d) end
   end
 end
 
 function key(n, z)
+  if n == 1 then k1 = (z == 1) return end
   if z == 0 then return end
   if n == 2 then
     escuchar = not escuchar
-    if not escuchar then fin_de_nota() end
-  elseif n == 3 and ultima_objetivo then
-    disparar(ultima_objetivo, 0.3)
+    if not escuchar and not es_drone() then fin_de_nota() end
+  elseif n == 3 then
+    if es_drone() then
+      apagar_drone()
+    elseif ultima_objetivo then
+      disparar(ultima_objetivo, 0.3)
+    end
   end
 end
 
@@ -500,11 +729,26 @@ function redraw()
   screen.text("> " .. nombre_nota(ultima_objetivo))
   screen.level(5)
   screen.move(70, 46)
-  if ultimo_sonido then
+  local capas_txt = {}
+  for _, v in ipairs(capas_activas()) do
+    table.insert(capas_txt, nombre_nota(capas[v].nota))
+  end
+  if es_drone() and #capas_txt > 0 then
+    -- las capas que suenan, de la más antigua a la más nueva
+    screen.text(table.concat(capas_txt, " "))
+  elseif ultimo_sonido then
     local t = ultimo_transp ~= 0 and ((ultimo_transp > 0 and " +" or " ") .. ultimo_transp) or ""
     screen.text(string.sub(ultimo_sonido.nombre, 1, 9) .. t)
   elseif mensaje ~= "" then
     screen.text(mensaje)
+  end
+
+  -- DRONE: cuánto falta para fijar la nota que entra
+  if es_drone() and candidata then
+    local necesarias = math.max(1, math.floor(params:get("fijar") / PERIODO_POLL + 0.5))
+    screen.level(3)
+    screen.rect(70, 26, math.min(cuenta / necesarias, 1) * 58, 1)
+    screen.fill()
   end
 
   -- medidor de entrada con la marca del umbral
@@ -512,7 +756,7 @@ function redraw()
   screen.level(2)
   screen.rect(0, 52, 128, 3)
   screen.fill()
-  screen.level(sonando and 15 or 8)
+  screen.level((sonando or #capas_txt > 0) and 15 or 8)
   screen.rect(0, 52, escala(a), 3)
   screen.fill()
   screen.level(15)
@@ -522,10 +766,10 @@ function redraw()
   -- abajo: modo y volumen
   screen.level(4)
   screen.move(0, 63)
-  screen.text(MODOS[params:get("coincidencia")])
+  screen.text((es_drone() and "DRONE " or "") .. MODOS[params:get("coincidencia")])
   screen.move(128, 63)
   screen.text_right("vol " .. math.floor(params:get("volumen") * 100))
-  if mensaje ~= "" and ultimo_sonido then
+  if mensaje ~= "" and ultimo_sonido and not es_drone() then
     screen.move(64, 63)
     screen.text_center(mensaje)
   end
@@ -536,6 +780,5 @@ end
 function cleanup()
   for _, p in ipairs(polls) do p:stop() end
   if pantalla then pantalla:stop() end
-  midi_soltar()
-  callar_todo()
+  reiniciar_modo()
 end
