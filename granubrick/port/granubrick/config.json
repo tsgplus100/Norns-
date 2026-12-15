@@ -1,0 +1,6 @@
+{
+  "label": "GranuBrick",
+  "icon": "",
+  "launch": "launch.sh",
+  "description": "Granulador / timestretch de entrada en vivo"
+}
