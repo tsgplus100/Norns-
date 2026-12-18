@@ -66,10 +66,35 @@ r=lambda a,b: np.sqrt((x[int(a*SR):int(b*SR)]**2).mean())
 ok(r(1.2,1.8)<0.3*r(0.4,0.9) and r(2.3,2.8)>0.7*r(0.4,0.9), "BOTÓN L momentáneo baja el volumen solo mientras está pulsado")
 x=run('sine.wav','bh.wav',5,'mod=btnl_hold:vol:-60','btnl_on@1','btnl_off@1.2','btnl_on@3','btnl_off@3.2').mean(1)
 ok(r(1.5,2.8)<0.3*r(0.3,0.9) and r(3.5,4.8)>0.7*r(0.3,0.9), "BOTÓN L HOLD: una pulsación activa, otra desactiva")
-x=run('click.wav','fz.wav',4,'mod=btnl:freeze:100','btnl_on@0.6','btnl_off@3','delay=100','spray=0').mean(1)
+x=run('click.wav','fz.wav',4,'mod=btnl:freeze:100','btnl_on@0.55','btnl_off@3','delay=100','spray=0').mean(1)
 frz=r(1.5,2.9)
 x=run('click.wav','fz0.wav',4,'mod=btnl:freeze:100','delay=100','spray=0').mean(1)
 ok(frz>100*r(1.5,2.9), "BOTÓN L → FREEZE: el clic sigue sonando mientras está pulsado (rms %.4f; sin pulsar %.5f)"%(frz,r(1.5,2.9)))
+# FREEZE como freno. STRETCH: dos clics separados 1 s en el bucle; a VELOCIDAD 100 % y FREEZE 50 %
+# el cabezal tarda 2 s en ir de uno a otro
+c2=np.zeros(SR*4); c2[SR:SR+48]=0.8; c2[2*SR:2*SR+48]=0.8; save('click2.wav',c2)
+def peaks(x, a, b):
+    e=np.abs(x[int(a*SR):int(b*SR)]); out=[]
+    th=e.max()*0.3
+    i=0
+    while i<len(e):
+        if e[i]>th: out.append(a+i/SR); i+=int(0.3*SR)
+        else: i+=1
+    return out
+x=run('click2.wav','br.wav',12,'grab@3','grab=3','speed=100','freeze=50','size=20','dens=2','spray=0','jitter=0').mean(1)
+pk=peaks(x,3,12); dif=[round(b-a,2) for a,b in zip(pk,pk[1:])]
+ok(len(dif)>=2 and all(abs(d-2.0)<0.1 or abs(d-4.0)<0.1 for d in dif[:2]), "FREEZE 50 %% en STRETCH: el cabezal va a la mitad (clics cada %s s, esperado 2 y 4)"%dif)
+x=run('click2.wav','br100.wav',8,'grab@3','grab=3','speed=100','freeze=100','size=20','dens=2','spray=0','jitter=0').mean(1)
+ok(len(peaks(x,4,8))<=1 and np.abs(x[4*SR:]).max()<0.01, "FREEZE 100 %% en STRETCH: el cabezal está quieto")
+# LIVE: clic a 0,5 s, RETARDO 100 ms, FREEZE 50 %: el cabezal avanza a la mitad -> lee el clic a 1,2 s
+x=run('click.wav','bl.wav',3,'freeze=50','delay=100','size=20','dens=2','spray=0','jitter=0').mean(1)
+pk=peaks(x,0,3)
+ok(pk and abs(pk[0]-1.2)<0.05, "FREEZE 50 %% en LIVE: el clic llega a %.2f s (esperado 1,20; sin freno 0,60)"%(pk[0] if pk else -1))
+# al soltar del todo, vuelve al presente: freno al 100 % por botón de 0,2 a 1,5 s; clic a 3 s
+c3=np.zeros(SR*5); c3[3*SR:3*SR+48]=0.8; save('click3.wav',c3)
+x=run('click3.wav','bret.wav',5,'mod=btnl:freeze:50','btnl_on@0.2','btnl_off@1.5','delay=100','size=20','dens=2','spray=0','jitter=0').mean(1)
+pk=peaks(x,2,5)
+ok(pk and abs(pk[0]-3.1)<0.06, "LIVE: al soltar el freno vuelve al presente (clic a %.2f s, esperado 3,10)"%(pk[0] if pk else -1))
 x=run('click.wav','gt.wav',4,'gate=-40','delay=2000').mean(1)
 ok(True, "PUERTA renderiza")
 x=run('sine.wav','all.wav',8,'fb=90','dly_mix=100','dly_fb=100','rev_mix=80','rev_freeze=100','drive=100','gfilt=100','crush=50','mot_depth=100','pitch_prob=50','gliss=-50','drift=50','width=200','rotate=30','bass_mono=200','mod=lfo1:dly_time:50','mod=rnd:size:50','mod=env:dens:50')

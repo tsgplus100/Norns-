@@ -9,7 +9,9 @@ fuentes de modulación de cualquier parámetro.
 ## Dos modos
 
 - **LIVE**: graba la entrada todo el tiempo en un búfer de 10,9 s y lanza granos desde un punto del
-  pasado (`RETARDO` + `SCAN`). Con **FREEZE** deja de grabar y sigue granulando lo que tiene.
+  pasado (`RETARDO` + `SCAN`). **FREEZE** es un freno en %: el cabezal de lectura se queda atrás del presente (50 % = avanza a
+  media velocidad); al 100 % deja de grabar y sigue granulando lo que tiene. Al soltar el freno
+  (0 %), el cabezal vuelve al presente a doble velocidad.
 - **STRETCH**: un cabezal recorre un **bucle** a `VELOCIDAD` (de −200 % a +200 %) y los granos se leen
   alrededor de él, así que el tiempo y el tono van por separado:
   - 25 % estira la duración 4 veces con el mismo tono;
@@ -30,7 +32,7 @@ fuentes de modulación de cualquier parámetro.
 | cruceta ← → | cambiar valor (mantener = repetir; con SELECT, ajuste fino) |
 | **L2 / R2** | página anterior / siguiente (también SELECT + ↑ / ↓) |
 | **L1 / R1** (índices) | **botones de modulación**: fuentes BOTÓN L / R |
-| A | FREEZE |
+| A | FREEZE 100 % / vuelve al % que tenía |
 | B | ATRAPAR (últimos `CAPTURA` s → STRETCH); en INFO y en la matriz, volver |
 | **X** | **INFO**: los 3 slots de modulación del parámetro elegido |
 | Y | GRABAR bucle (empezar / parar) |
@@ -51,7 +53,7 @@ Si prefieres las páginas en L1/R1 y los botones de modulación en L2/R2, cámbi
 | **GRANO** | TAMAÑO (5 ms – 1 s) · TAMAÑO AZAR (cada grano de ¼× a 4×) · DENSIDAD (granos solapados) · IRREGULAR (0 % = ritmo fijo) · PROB. GRANO (los demás se saltan: texturas con huecos) |
 | **FORMA** | ATAQUE · RELEASE (en % del grano) · CURVA (−100 % = subida rápida y blanda, 0 = coseno, +100 % = lenta y percusiva) · REVERSA |
 | **SCAN** | SCAN (dónde leen los granos: en STRETCH dentro del bucle, en LIVE de 0 = ahora a 100 % = 9 s atrás) · VENTANA (el cabezal da vueltas solo dentro de este trozo del bucle, desde SCAN) · DISPERSIÓN (*spread*) · TRANSITORIOS (probabilidad de que un grano empiece justo en un ataque del audio: la percusión conserva su golpe) · RETARDO (LIVE) |
-| **STRETCH** | MODO (LIVE / STRETCH) · FREEZE · VELOCIDAD · INERCIA (la velocidad cambia como una cinta, hasta 3 s) · CAPTURA |
+| **STRETCH** | MODO (LIVE / STRETCH) · VELOCIDAD · FREEZE (freno 0–100 %: 100 % = cabezal detenido) · INERCIA (la velocidad cambia como una cinta, hasta 3 s) · CAPTURA |
 | **TONO** | TONO (transposición) · ESCALA · PROB. TONO · RANGO · GLISSANDO (ver abajo) |
 | **TONO 2** | DERIVA · TONO X DIST. · DESAFINACIÓN · TONO LIBRE (al azar, sin escala) |
 | **COLOR** | FILTRO GRANO (probabilidad de que un grano pase por un paso banda propio, con frecuencia al azar) · RESON. GRANO · CRUSH (probabilidad de bits y muestreo bajos) · CRUSH INTENS. · SATURACIÓN |
@@ -103,7 +105,7 @@ Hay **13 fuentes**:
 | AZAR GRANO | un valor al azar nuevo en cada grano |
 
 Cualquier fuente puede ir a cualquier parámetro, con una cantidad de −100 % a +100 %. Esto incluye
-los parámetros de los LFO (un joystick puede acelerar un LFO), las listas (MODO, FREEZE, ESCALA,
+los parámetros de los LFO (un joystick puede acelerar un LFO), las listas (MODO, ESCALA,
 TRAYECTORIA…) y DRY/WET.
 
 **Momentáneo o hold** se elige en cada ruteo, eligiendo BOTÓN L o BOTÓN L HOLD como fuente. Así un
@@ -124,7 +126,7 @@ muestra dónde está ahora mismo. La modulación suma en la escala de la barra: 
 rango, y el resultado se recorta en los extremos.
 
 Ejemplos:
-- **Congelar mientras pulsas**: INFO de FREEZE → slot 1: BOTÓN L, +100 %.
+- **Congelar mientras pulsas**: INFO de FREEZE → slot 1: BOTÓN L, +100 % (con +50 % el botón frena a media velocidad).
 - **Reverb infinita en toggle**: INFO de CONGELAR (REVERB) → BOTÓN R HOLD, +100 %.
 - **Escanear el bucle con la mano**: STRETCH, VELOCIDAD 0 %, SCAN 50 % → JOY DER X +50 %.
 - **Un joystick controla un LFO**: LFO 1 (RAMPA SUBE) → SCAN +50 %, y JOY IZQ Y → LFO 1 VELOCIDAD +40 %.

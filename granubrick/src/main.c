@@ -578,7 +578,7 @@ static const Page PAGES[] = {
   {"GRANO", {P_SIZE, P_SIZE_RND, P_DENS, P_JITTER, P_GRAIN_PROB}, 5},
   {"FORMA", {P_ATTACK, P_RELEASE, P_CURVE, P_REV}, 4},
   {"SCAN", {P_SCAN, P_WINDOW, P_SPRAY, P_ONSET, P_DELAY}, 5},
-  {"STRETCH", {P_MODE, P_FREEZE, P_SPEED, P_INERTIA, P_GRAB}, 5},
+  {"STRETCH", {P_MODE, P_SPEED, P_FREEZE, P_INERTIA, P_GRAB}, 5},
   {"TONO", {P_PITCH, P_SCALE, P_PITCH_PROB, P_RANGE, P_GLISS}, 5},
   {"TONO 2", {P_DRIFT, P_PITCH_DIST, P_DETUNE, P_PRND}, 4},
   {"COLOR", {P_GFILT, P_GFILT_RES, P_CRUSH, P_CRUSH_AMT, P_DRIVE}, 5},
@@ -815,6 +815,11 @@ static void draw(void) {
   int bx = 96;
   badge(&bx, 2, mode == GB_MODE_LIVE ? "LIVE" : "STRETCH", mode == GB_MODE_LIVE ? C_LIVE : C_STR);
   if (frz) badge(&bx, 2, "FREEZE", C_FRZ);
+  else if (E.m[P_FREEZE] >= 0.5f) {
+    char b[24];
+    snprintf(b, sizeof b, "FREEZE %.0f%%", E.m[P_FREEZE]);
+    badge(&bx, 2, b, C_FRZ);
+  }
   int blink = (SDL_GetTicks() / 400) % 2 == 0;
   if (rec) {
     char b[24];
@@ -1134,7 +1139,12 @@ static void act(int a) {
     toast(s ? "JOY DER al centro" : "JOY IZQ al centro");
     return;
   }
-  if (a == A_FREEZE) { lock(); gb_toggle_freeze(&E); unlock(); toast(E.p[P_FREEZE] >= 0.5f ? "FREEZE" : "FREEZE off"); return; }
+  if (a == A_FREEZE) {
+    lock(); gb_toggle_freeze(&E); unlock();
+    snprintf(b, sizeof b, "FREEZE %.0f %%", E.p[P_FREEZE]);
+    toast(b);
+    return;
+  }
   if (a == A_REC) {
     lock(); gb_toggle_rec(&E); unlock();
     if (E.recording) toast("GRABANDO bucle...");
@@ -1360,7 +1370,7 @@ int main(int argc, char **argv) {
     for (int t = 0; t < GB_SR * 6; t += 256) {
       if (m && t >= GB_SR * 5 && t < GB_SR * 5 + 256) {
         if (!strcmp(m, "stretch")) { gb_grab(&E); gb_set_mode(&E, GB_MODE_STRETCH); }
-        if (!strcmp(m, "freeze")) E.p[P_FREEZE] = 1;
+        if (!strcmp(m, "freeze")) E.p[P_FREEZE] = 100;
         if (!strcmp(m, "rec")) gb_toggle_rec(&E);
       }
       for (int i = 0; i < 256; i++) {

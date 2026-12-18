@@ -8,7 +8,6 @@
 #define PI_F 3.14159265f
 
 static const char *const L_MODE[] = {"LIVE", "STRETCH"};
-static const char *const L_ONOFF[] = {"OFF", "ON"};
 static const char *const L_SCALE[SC_COUNT] = {"OCTAVAS", "QUINTAS", "ARMÓNICOS", "SUBARMÓNICOS", "PENTATÓNICA",
                                              "MAYOR", "MENOR", "DÓRICA", "TONOS ENTEROS", "PROPIA"};
 static const char *const L_LFO[LFO_NSHAPES] = {"SENO", "TRIÁNGULO", "RAMPA SUBE", "RAMPA BAJA",
@@ -47,7 +46,7 @@ const GbParamInfo GB_PARAMS[P_COUNT] = {
   [P_ONSET]      = { "TRANSITORIOS",  "onset",       "%",   0,      100,    0,     5,     LIN, 0, 0 },
   [P_DELAY]      = { "RETARDO",       "delay",       "ms",  1,      8000,   250,   0.01f, EXP, 0, 0 },
   [P_MODE]       = { "MODO",          "mode",        "",    0,      1,      0,     1,     ENU, 0, L_MODE },
-  [P_FREEZE]     = { "FREEZE",        "freeze",      "",    0,      1,      0,     1,     ENU, 0, L_ONOFF },
+  [P_FREEZE]     = { "FREEZE",        "freeze",      "%",   0,      100,    0,     1,     LIN, 0, 0 },
   [P_SPEED]      = { "VELOCIDAD",     "speed",       "bi",  -200,   200,    25,    5,     LIN, 0, 0 },
   [P_INERTIA]    = { "INERCIA",       "inertia",     "ms",  0,      3000,   0,     50,    LIN, 0, 0 },
   [P_GRAB]       = { "CAPTURA",       "grab",        "s",   0.5f,   10,     4,     0.5f,  LIN, F_NOMOD, 0 },
@@ -424,7 +423,15 @@ void gb_toggle_rec(GbEngine *e) {
   }
 }
 
-void gb_toggle_freeze(GbEngine *e) { e->p[P_FREEZE] = e->p[P_FREEZE] >= 0.5f ? 0.f : 1.f; }
+/* botón A: salta a 100 % y vuelve al valor que había */
+void gb_toggle_freeze(GbEngine *e) {
+  if (e->p[P_FREEZE] < 99.5f) {
+    e->freeze_prev = e->p[P_FREEZE];
+    e->p[P_FREEZE] = 100.f;
+  } else {
+    e->p[P_FREEZE] = e->freeze_prev < 99.5f ? e->freeze_prev : 0.f;
+  }
+}
 
 /* ---------------------------------------------------------------- modulación */
 static float lfo_wave(GbEngine *e, int i, double ph, float sym) {
@@ -537,7 +544,9 @@ static void mod_tick(GbEngine *e, int ns) {
     if (nm == GB_MODE_STRETCH && e->loop_len == 0) gb_grab(e);
     e->mode = nm;
   }
-  int fz = e->m[P_FREEZE] >= 0.5f;
+  /* FREEZE es un freno: 0 % = libre, 100 % = quieto */
+  e->brake = e->m[P_FREEZE] / 100.f;
+  int fz = e->m[P_FREEZE] >= 99.5f;
   if (fz && !e->freeze) lfo_retrig(e, RT_FREEZE);
   e->freeze = fz;
 
@@ -697,7 +706,7 @@ static void spawn(GbEngine *e) {
 
   if (!stretch) {
     /* LIVE: RETARDO + SCAN (0..100 % = hasta 9 s atrás) + dispersión hacia el pasado */
-    double d = m[P_DELAY] * (GB_SR / 1000.0) + m[P_SCAN] / 100.0 * (GB_RING_LEN - 2 * GB_SR) + off;
+    double d = m[P_DELAY] * (GB_SR / 1000.0) + m[P_SCAN] / 100.0 * (GB_RING_LEN - 2 * GB_SR) + e->live_lag + off;
     double adv = e->freeze ? 0 : len; /* lo que avanza la escritura durante el grano */
     double mn, mx;
     if (!rev) { mn = span - adv + 64; mx = GB_RING_LEN - adv - 64; }
@@ -1048,6 +1057,12 @@ static void process_chunk(GbEngine *e, const float *in, float *out, int n) {
         e->det_n = 0;
       }
       e->wpos = (e->wpos + 1) & GB_RING_MASK;
+      /* LIVE: el freno deja atrás al cabezal; soltado del todo, vuelve al presente a 2x */
+      if (e->brake > 0.001f) e->live_lag += e->brake; /* (las rampas nunca llegan a 0 exacto) */
+      else if (e->live_lag > 0.0) e->live_lag = e->live_lag > 1.0 ? e->live_lag - 1.0 : 0.0;
+      double maxlag = GB_RING_LEN - 2 * GB_SR - (m[P_DELAY] * (GB_SR / 1000.0) + m[P_SCAN] / 100.0 * (GB_RING_LEN - 2 * GB_SR));
+      if (maxlag < 0) maxlag = 0;
+      if (e->live_lag > maxlag) e->live_lag = maxlag;
     }
 
     /* grabación de bucle */
@@ -1061,7 +1076,7 @@ static void process_chunk(GbEngine *e, const float *in, float *out, int n) {
     if (e->mode == GB_MODE_STRETCH && !e->freeze && e->loop_len > 0) {
       double wlen = m[P_WINDOW] / 100.0 * e->loop_len;
       if (wlen < 256) wlen = 256;
-      e->playhead += e->speed_s;
+      e->playhead += e->speed_s * (1.f - e->brake);
       if (e->playhead >= wlen) e->playhead = fmod(e->playhead, wlen);
       else if (e->playhead < 0) e->playhead = wlen + fmod(e->playhead, wlen);
     }
@@ -1101,7 +1116,7 @@ float gb_read_pos(const GbEngine *e) {
     c = fmod(c, e->loop_len);
     return (float)(c / e->loop_len);
   }
-  double d = e->m[P_DELAY] * (GB_SR / 1000.0) + e->m[P_SCAN] / 100.0 * (GB_RING_LEN - 2 * GB_SR);
+  double d = e->m[P_DELAY] * (GB_SR / 1000.0) + e->m[P_SCAN] / 100.0 * (GB_RING_LEN - 2 * GB_SR) + e->live_lag;
   return 1.f - (float)(d / GB_RING_LEN);
 }
 

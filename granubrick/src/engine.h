@@ -25,7 +25,7 @@ enum {
   /* SCAN */
   P_SCAN, P_WINDOW, P_SPRAY, P_ONSET, P_DELAY,
   /* STRETCH */
-  P_MODE, P_FREEZE, P_SPEED, P_INERTIA, P_GRAB,
+  P_MODE, P_SPEED, P_FREEZE, P_INERTIA, P_GRAB,
   /* TONO */
   P_PITCH, P_SCALE, P_PITCH_PROB, P_RANGE, P_GLISS,
   /* TONO 2 */
@@ -124,7 +124,10 @@ typedef struct {
   double walk_acc;
 
   int mode;
-  int freeze;
+  int freeze;               /* FREEZE al 100 %: todo quieto */
+  float brake;              /* FREEZE 0..1: freno del cabezal */
+  float freeze_prev;        /* valor al que vuelve el botón A */
+  double live_lag;          /* LIVE: cuánto se ha quedado atrás el cabezal por el freno (muestras) */
   float speed_s;
 
   float *ring_l, *ring_r;
