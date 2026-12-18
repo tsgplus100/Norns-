@@ -210,6 +210,11 @@ Página **AUDIO** (la penúltima):
 - **CANALES SALIDA**: el par donde sale el granulador (los demás quedan en silencio) o un canal
   suelto (sale en mono).
 
+Con **alsa**, la salida POR DEFECTO suele estar *ocupada* (PipeWire tiene la tarjeta de la
+consola): la app prueba entonces las otras salidas libres (por ejemplo la de la interfaz USB) y, si
+no hay ninguna, vuelve sola al sistema anterior. Si tu interfaz es estéreo (`de 2`), no hace falta
+alsa: elige la interfaz en ENTRADA/SALIDA con pipewire o pulseaudio.
+
 Todo se guarda y se recupera al abrir. Si el sistema no informa de los canales (SDL antigua) se abre
 en estéreo; se puede forzar en `granubrick.cfg` con `forzar_canales_entrada 4` /
 `forzar_canales_salida 4`. `GranuBrick-diagnostico` lista cada sistema con sus dispositivos y canales.

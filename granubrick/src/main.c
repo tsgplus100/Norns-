@@ -276,6 +276,14 @@ static void scan_sources(const char *extra_wav) {
   }
 }
 
+/* error de SDL en palabras: "ocupada" es lo normal con ALSA si PipeWire tiene la tarjeta */
+static const char *audio_err(void) {
+  const char *e = SDL_GetError();
+  if (strstr(e, "busy")) return "ocupada (la usa otro programa: PipeWire/Pulse)";
+  if (strstr(e, "No such") || strstr(e, "not found")) return "no existe";
+  return e;
+}
+
 static void set_source(int idx) {
   if (idx < 0 || idx >= g_nsrc) return;
   Source *s = &g_src[idx];
@@ -304,7 +312,7 @@ static void set_source(int idx) {
       want.channels = 2;
       g_cap = SDL_OpenAudioDevice(s->path, 1, &want, &have, 0);
     }
-    if (!g_cap) snprintf(g_status, sizeof g_status, "entrada: %s", SDL_GetError());
+    if (!g_cap) snprintf(g_status, sizeof g_status, "entrada: %s", audio_err());
     else {
       g_in_nch = have.channels > 0 ? have.channels : 2;
       if (ch_find(g_in_nch, g_in_want_l, g_in_want_r) < 0) { g_in_want_l = 0; g_in_want_r = g_in_nch > 1; }
@@ -375,12 +383,7 @@ static int open_output(int idx) {
     want.channels = 2;
     g_play = SDL_OpenAudioDevice(name, 0, &want, &have, 0);
   }
-  if (!g_play && idx) { /* esa salida no abre: la de por defecto */
-    snprintf(g_status, sizeof g_status, "salida: %s", SDL_GetError());
-    open_output(0);
-    return -1;
-  }
-  if (!g_play) { snprintf(g_status, sizeof g_status, "salida: %s", SDL_GetError()); return -1; }
+  if (!g_play) { snprintf(g_status, sizeof g_status, "salida %s: %s", g_outs[idx], audio_err()); return -1; }
   g_cur_out = idx;
   g_out_nch = have.channels > 0 ? have.channels : 2;
   if (ch_find(g_out_nch, g_out_want_l, g_out_want_r) < 0) { g_out_want_l = 0; g_out_want_r = g_out_nch > 1; }
@@ -397,14 +400,32 @@ static int find_output(const char *name) {
   return 0;
 }
 
+/* abre idx; si no puede, la de por defecto y luego cualquier otra que esté libre */
+static int open_output_any(int idx) {
+  if (open_output(idx) == 0) return 0;
+  char why[160];
+  snprintf(why, sizeof why, "%s", g_status);
+  for (int i = -1; i < g_nout; i++) {
+    int k = i < 0 ? 0 : i;
+    if (k == idx || (i >= 0 && k == 0)) continue;
+    if (open_output(k) == 0) {
+      snprintf(g_status, sizeof g_status, "%.90s -> uso %.60s", why, g_outs[k]);
+      return 0;
+    }
+  }
+  snprintf(g_status, sizeof g_status, "%s", why);
+  return -1;
+}
+
 static void scan_sources(const char *extra_wav);
 
 /* cambia el sistema de audio (pulseaudio, pipewire, alsa...): con ALSA se ven las
  * tarjetas directamente, con todos sus canales */
-static int set_driver(const char *drv) {
-  char src[96] = "", out[96] = "";
-  if (g_cur_src >= 0) snprintf(src, sizeof src, "%s", g_src[g_cur_src].name);
-  snprintf(out, sizeof out, "%s", g_cur_out ? g_outs[g_cur_out] : "");
+static int set_driver_keep(const char *drv, const char *src_keep, const char *out_keep) {
+  char src[96], out[96];
+  snprintf(src, sizeof src, "%s", src_keep);
+  snprintf(out, sizeof out, "%s", out_keep);
+  g_status[0] = 0;
   const char *old = SDL_GetCurrentAudioDriver();
   char oldn[32];
   snprintf(oldn, sizeof oldn, "%s", old ? old : "");
@@ -419,7 +440,17 @@ static int set_driver(const char *drv) {
   scan_drivers();
   scan_sources(NULL);
   scan_outputs();
-  open_output(find_output(out));
+  static int depth;
+  if (open_output_any(find_output(out)) < 0 && ok && oldn[0] && strcmp(oldn, drv) && !depth) {
+    /* con este sistema no hay ninguna salida libre: se vuelve al de antes */
+    char why[160];
+    snprintf(why, sizeof why, "%s", g_status);
+    depth++;
+    set_driver_keep(oldn, src, out);
+    depth--;
+    snprintf(g_status, sizeof g_status, "%s: sin salida libre, vuelvo a %s (%.80s)", drv, oldn, why);
+    return -1;
+  }
   int pick = 0;
   for (int i = 0; i < g_nsrc; i++) if (!strcmp(g_src[i].name, src)) pick = i;
   if (src[0] && strcmp(g_src[pick].name, src)) { /* la entrada no existe en este sistema: la primera */
@@ -428,6 +459,10 @@ static int set_driver(const char *drv) {
   g_cur_src = -1;
   set_source(pick);
   return ok ? 0 : -1;
+}
+
+static int set_driver(const char *drv) {
+  return set_driver_keep(drv, g_cur_src >= 0 ? g_src[g_cur_src].name : "", g_cur_out ? g_outs[g_cur_out] : "");
 }
 
 /* ------------------------------------------------------------------ ajustes */
@@ -1258,7 +1293,14 @@ static void change_value(int dir) {
   case ROW_OUTDEV: {
     int n = g_cur_out + dir;
     if (n < 0 || n >= g_nout) return;
-    open_output(n);
+    int prev = g_cur_out;
+    if (open_output(n) < 0) { /* esa no abre: se queda en la que había y se ve por qué */
+      char why[160];
+      snprintf(why, sizeof why, "%s", g_status);
+      open_output_any(prev);
+      snprintf(g_status, sizeof g_status, "%s", why);
+      toast("esa salida no abre");
+    } else g_status[0] = 0;
     return;
   }
   case ROW_OUTCH: {
@@ -1612,7 +1654,17 @@ int main(int argc, char **argv) {
       printf("  mando %d: %s (%s)\n", i, SDL_JoystickNameForIndex(i), SDL_IsGameController(i) ? "con mapeo" : "sin mapeo");
     if (list) { SDL_Quit(); return 0; }
 
-    if (open_output(g_saved_out[0] ? find_output(g_saved_out) : 0) < 0 && !g_play) {
+    if (open_output_any(g_saved_out[0] ? find_output(g_saved_out) : 0) < 0 && g_saved_drv[0]) {
+      /* el sistema guardado no tiene salida libre: el de por defecto */
+      SDL_AudioQuit();
+      SDL_AudioInit(NULL);
+      scan_drivers();
+      scan_sources(wav);
+      scan_outputs();
+      open_output_any(0);
+      g_saved_out[0] = 0;
+    }
+    if (!g_play) {
       fprintf(stderr, "salida de audio: %s\n", g_status);
       return 1;
     }
