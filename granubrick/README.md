@@ -39,10 +39,17 @@ fuentes de modulación de cualquier parámetro.
 | SELECT + X | MATRIZ: todos los ruteos |
 | SELECT + A | LIVE ⇄ STRETCH |
 | SELECT + Y | grabar la salida a WAV (empezar / parar) |
-| START | valor por defecto del parámetro (en INFO: quitar el ruteo) |
+| START (pulsar y soltar) | valor por defecto del parámetro (en INFO: quitar el ruteo) |
 | joysticks | fuentes de modulación (X e Y de cada uno) |
-| L3 / R3 (pulsar el joystick) | devolver ese joystick al centro (para el modo RETENER) |
+| **START mantenido + joystick izq.** | **2.ª capa**: el stick izquierdo mueve JOY IZQ X 2 / Y 2; al soltar START se quedan fijas ahí |
+| **SELECT mantenido + joystick der.** | **2.ª capa** del stick derecho: JOY DER X 2 / Y 2, igual |
+| **L3 / R3** (pulsar el joystick) | **botones de modulación**: fuentes CLIC L3 / R3, momentáneas o HOLD (como L y R) |
+| SELECT + L3 / R3 | devolver ese joystick al centro, y su 2.ª capa (para el modo RETENER) |
 | SELECT + START, o MENU | salir; los ajustes y la modulación se guardan en `granubrick.cfg` |
+
+Mientras usas la 2.ª capa, la capa normal de ese stick se queda donde estaba; en la cabecera, el
+punto morado de cada recuadro es la 2.ª capa. Si START se pulsa y se suelta sin mover el stick, sigue
+siendo "valor por defecto".
 
 Si prefieres las páginas en L1/R1 y los botones de modulación en L2/R2, cámbialo en **SIST. → PÁGINAS CON**.
 
@@ -94,14 +101,16 @@ Para empezar: ESCALA ARMÓNICOS, PROB. TONO 15 %, RANGO ±24, GLISSANDO +60 %, D
 
 ## Modulación
 
-Hay **13 fuentes**:
+Hay **21 fuentes**:
 
 | fuente | rango |
 |---|---|
 | LFO 1, LFO 2, LFO 3 | −1..+1 |
 | JOY IZQ X / Y, JOY DER X / Y | −1..+1 |
+| JOY IZQ X 2 / Y 2, JOY DER X 2 / Y 2 | −1..+1: la 2.ª capa (START / SELECT mantenido), queda fija al soltar |
 | **BOTÓN L**, **BOTÓN R** | 0 suelto, 1 mientras lo pulsas (momentáneo) |
 | **BOTÓN L HOLD**, **BOTÓN R HOLD** | cada pulsación lo enciende o lo apaga (toggle) |
+| **CLIC L3**, **CLIC R3** / **… HOLD** | pulsar los joysticks: igual que BOTÓN L / R, momentáneo o toggle |
 | ENVOLVENTE | el volumen de la entrada: 0 en silencio, 1 a tope |
 | AZAR GRANO | un valor al azar nuevo en cada grano |
 

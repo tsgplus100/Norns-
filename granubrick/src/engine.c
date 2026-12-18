@@ -102,9 +102,12 @@ const GbParamInfo GB_PARAMS[P_COUNT] = {
 };
 
 const char *GB_SRC_NAMES[GB_NSRC] = {"LFO 1", "LFO 2", "LFO 3", "JOY IZQ X", "JOY IZQ Y", "JOY DER X", "JOY DER Y",
-                                     "BOTÓN L", "BOTÓN L HOLD", "BOTÓN R", "BOTÓN R HOLD", "ENVOLVENTE", "AZAR GRANO"};
-const char *GB_SRC_KEYS[GB_NSRC] = {"lfo1", "lfo2", "lfo3", "jlx", "jly", "jrx", "jry",
-                                    "btnl", "btnl_hold", "btnr", "btnr_hold", "env", "rnd"};
+                                     "JOY IZQ X 2", "JOY IZQ Y 2", "JOY DER X 2", "JOY DER Y 2",
+                                     "BOTÓN L", "BOTÓN L HOLD", "BOTÓN R", "BOTÓN R HOLD",
+                                     "CLIC L3", "CLIC L3 HOLD", "CLIC R3", "CLIC R3 HOLD", "ENVOLVENTE", "AZAR GRANO"};
+const char *GB_SRC_KEYS[GB_NSRC] = {"lfo1", "lfo2", "lfo3", "jlx", "jly", "jrx", "jry", "jlx2", "jly2", "jrx2", "jry2",
+                                    "btnl", "btnl_hold", "btnr", "btnr_hold", "btnl3", "btnl3_hold", "btnr3", "btnr3_hold",
+                                    "env", "rnd"};
 
 int gb_src_unipolar(int s) { return s >= S_BTNL && s <= S_ENV; }
 
@@ -512,18 +515,18 @@ static void mod_tick(GbEngine *e, int ns) {
   /* joysticks, suavizados */
   float tau = e->p[P_JOY_SMOOTH] / 1000.f;
   float c = tau <= 0.f ? 1.f : 1.f - expf(-(float)ns / (tau * GB_SR));
-  for (int j = 0; j < 4; j++) e->src[S_JLX + j] += (e->joy_in[j] - e->src[S_JLX + j]) * c;
+  for (int j = 0; j < 8; j++) e->src[S_JLX + j] += (e->joy_in[j] - e->src[S_JLX + j]) * c;
 
   /* botones: momentáneo y hold (alterna en cada pulsación), con rampa */
   float rt = e->p[P_BTN_RAMP] / 1000.f;
   float rc = rt <= 0.f ? 1.f : 1.f - expf(-(float)ns / (rt * GB_SR));
-  for (int b = 0; b < 2; b++) {
+  for (int b = 0; b < GB_NBTN; b++) {
     if (e->btn_in[b] && !e->btn_prev[b]) {
       e->btn_hold[b] = !e->btn_hold[b];
-      lfo_retrig(e, b ? RT_BTNR : RT_BTNL);
+      if (b < 2) lfo_retrig(e, b ? RT_BTNR : RT_BTNL);
     }
     e->btn_prev[b] = e->btn_in[b];
-    float *mo = &e->src[b ? S_BTNR : S_BTNL], *ho = &e->src[b ? S_BTNR_HOLD : S_BTNL_HOLD];
+    float *mo = &e->src[S_BTNL + 2 * b], *ho = mo + 1;
     *mo += ((float)e->btn_in[b] - *mo) * rc;
     *ho += ((float)e->btn_hold[b] - *ho) * rc;
   }

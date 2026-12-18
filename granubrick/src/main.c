@@ -10,7 +10,9 @@
  *   A  FREEZE   B  ATRAPAR (los últimos CAPTURA s -> STRETCH)   X  INFO (3 slots de modulación)
  *   Y  GRABAR bucle        SELECT + X  matriz de modulación   SELECT + A  LIVE <-> STRETCH
  *   SELECT + Y  grabar la salida a WAV      SELECT mantenido  ajuste fino     START  valor por defecto
- *   joysticks              fuentes de modulación; L3 / R3 los recentran (en modo RETENER)
+ *   joysticks              fuentes de modulación. 2.ª capa: START mantenido + stick izq., SELECT
+ *                          mantenido + stick der. (al soltar el botón, la 2.ª capa queda fija)
+ *   L3 / R3                fuentes CLIC L3 / R3 (momentáneas o HOLD); SELECT + L3/R3 recentran
  *   SELECT + START o MENU  salir (guarda los ajustes en granubrick.cfg)
  * en SIST. > PÁGINAS CON se puede cambiar: páginas con L1/R1 y botones de modulación en L2/R2.
  * teclado (para probar en el ordenador): flechas, Q/W = L2/R2, A/S = L1/R1, Z X C V = A B X Y,
@@ -63,6 +65,8 @@ static int g_wav_len, g_wav_pos;
 static SDL_AudioDeviceID g_play, g_cap;
 static int g_block = 256;
 static char g_status[160] = "";
+static float g_joy2[4];             /* 2.ª capa de los joysticks (ver update_joys) */
+static int g_layer[2], g_start_used;
 
 /* canales: entrada y salida pueden tener más de 2 (interfaces USB). se elige un par (L+R)
  * o un canal suelto (mono). l == r significa canal suelto. */
@@ -1267,7 +1271,9 @@ static void draw(void) {
   for (int j = 0; j < 2; j++) {
     int x = W - 8 - 32 - 40 + j * 20, y = 2;
     fill(x, y, 16, 16, C_PANEL, 255);
-    frame(x, y, 16, 16, E.p[P_JOYL_MODE + j] >= 0.5f ? C_SEL : C_DIM);
+    frame(x, y, 16, 16, g_layer[j] ? C_MOD : E.p[P_JOYL_MODE + j] >= 0.5f ? C_SEL : C_DIM);
+    int qx = x + 7 + (int)(srcv[S_J2LX + 2 * j] * 6), qy = y + 7 - (int)(srcv[S_J2LY + 2 * j] * 6);
+    if (g_layer[j] || srcv[S_J2LX + 2 * j] != 0.f || srcv[S_J2LY + 2 * j] != 0.f) fill(qx, qy, 3, 3, C_MOD, 255);
     int px = x + 7 + (int)(srcv[S_JLX + 2 * j] * 6), py = y + 7 - (int)(srcv[S_JLY + 2 * j] * 6);
     fill(px, py, 3, 3, C_FRZ, 255);
   }
@@ -1590,21 +1596,26 @@ static void act_matrix(int a) {
 /* joysticks */
 static float g_axis[4];          /* posición cruda -1..1 (arriba = +) */
 static float g_joy[4];           /* lo que se manda al motor */
+/* 2.ª capa: mientras se mantiene START (stick izquierdo) o SELECT (stick derecho), el stick
+ * mueve otras 2 fuentes (JOY IZQ/DER X 2, Y 2); la capa normal se queda donde estaba.
+ * al soltar el botón, la 2.ª capa se queda fija en la última posición */
 
 static void update_joys(void) {
   const float dead = 0.15f;
   for (int s = 0; s < 2; s++) {
     float x = g_axis[2 * s], y = g_axis[2 * s + 1], mag = sqrtf(x * x + y * y);
     int hold = E.p[P_JOYL_MODE + s] >= 0.5f;
+    float *out = g_layer[s] ? g_joy2 : g_joy;
     if (mag < dead) {
-      if (!hold) g_joy[2 * s] = g_joy[2 * s + 1] = 0.f;
+      if (!hold) out[2 * s] = out[2 * s + 1] = 0.f;
     } else {
       float k = (mag > 1.f ? 1.f : (mag - dead) / (1.f - dead)) / mag;
-      g_joy[2 * s] = x * k;
-      g_joy[2 * s + 1] = y * k;
+      out[2 * s] = x * k;
+      out[2 * s + 1] = y * k;
+      if (g_layer[s] && s == 0) g_start_used = 1;
     }
   }
-  for (int j = 0; j < 4; j++) E.joy_in[j] = g_joy[j];
+  for (int j = 0; j < 4; j++) { E.joy_in[j] = g_joy[j]; E.joy_in[4 + j] = g_joy2[j]; }
 }
 
 static void act(int a) {
@@ -1612,7 +1623,8 @@ static void act(int a) {
   if (a == A_CENTER_L || a == A_CENTER_R) {
     int s = a == A_CENTER_R;
     g_joy[2 * s] = g_joy[2 * s + 1] = 0.f;
-    toast(s ? "JOY DER al centro" : "JOY IZQ al centro");
+    g_joy2[2 * s] = g_joy2[2 * s + 1] = 0.f;
+    toast(s ? "JOY DER al centro (y su 2.ª capa)" : "JOY IZQ al centro (y su 2.ª capa)");
     return;
   }
   if (a == A_FREEZE) {
@@ -1721,7 +1733,11 @@ static Uint32 g_held_next;
 
 static void press(int a) {
   if (a == A_NONE) return;
-  if (a == A_FINE) { g_fine = 1; return; }
+  if (a == A_FINE) { g_fine = 1; g_layer[1] = 1; g_start_used = 1; return; }
+  /* L3/R3: fuentes de modulación (CLIC L3/R3); con SELECT, recentran el stick */
+  if ((a == A_CENTER_L || a == A_CENTER_R) && !g_fine) { E.btn_in[a == A_CENTER_L ? 2 : 3] = 1; return; }
+  /* START solo: 2.ª capa del stick izquierdo; el valor por defecto se pone al soltarlo, si no se movió */
+  if (a == A_RESET && !g_fine) { g_layer[0] = 1; g_start_used = 0; return; }
   if (a >= A_L1 && a <= A_R2) {
     int btn, r = shoulder_role(a, &btn);
     if (r < 0) { E.btn_in[btn] = 1; return; }
@@ -1744,7 +1760,13 @@ static void press(int a) {
   }
 }
 static void release(int a) {
-  if (a == A_FINE) g_fine = 0;
+  if (a == A_FINE) { g_fine = 0; g_layer[1] = 0; }
+  if (a == A_CENTER_L || a == A_CENTER_R) { E.btn_in[a == A_CENTER_L ? 2 : 3] = 0; return; }
+  if (a == A_RESET && g_layer[0]) {
+    g_layer[0] = 0;
+    if (!g_start_used) act(A_RESET);
+    return;
+  }
   if (a >= A_L1 && a <= A_R2) {
     int btn;
     if (shoulder_role(a, &btn) < 0) E.btn_in[btn] = 0;

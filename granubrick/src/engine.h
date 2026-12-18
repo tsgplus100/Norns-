@@ -57,8 +57,12 @@ enum {
 #define P_LFO_BASE(i) (P_L1_SHAPE + 5 * (i))
 
 /* fuentes de modulación */
-enum { S_LFO1, S_LFO2, S_LFO3, S_JLX, S_JLY, S_JRX, S_JRY,
-       S_BTNL, S_BTNL_HOLD, S_BTNR, S_BTNR_HOLD, S_ENV, S_RND, GB_NSRC };
+/* joysticks: 4 ejes normales + 4 de la 2.ª capa (mientras se mantiene SELECT/START).
+ * botones: L, R, L3 y R3 (clic de los sticks), cada uno momentáneo y HOLD, seguidos */
+enum { S_LFO1, S_LFO2, S_LFO3, S_JLX, S_JLY, S_JRX, S_JRY, S_J2LX, S_J2LY, S_J2RX, S_J2RY,
+       S_BTNL, S_BTNL_HOLD, S_BTNR, S_BTNR_HOLD, S_BTNL3, S_BTNL3_HOLD, S_BTNR3, S_BTNR3_HOLD,
+       S_ENV, S_RND, GB_NSRC };
+#define GB_NBTN 4
 extern const char *GB_SRC_NAMES[GB_NSRC];
 extern const char *GB_SRC_KEYS[GB_NSRC];
 
@@ -111,9 +115,9 @@ typedef struct {
   float m[P_COUNT];               /* valores efectivos, ya modulados */
   float mod[GB_NSRC][P_COUNT];    /* matriz: cantidad -1..1 de cada fuente en cada destino */
   float src[GB_NSRC];             /* salida actual de cada fuente (LFO y joysticks -1..1; botones, envolvente 0..1) */
-  float joy_in[4];                /* joysticks, de la interfaz, -1..1 */
-  int btn_in[2];                  /* L y R pulsados, de la interfaz */
-  int btn_prev[2], btn_hold[2];
+  float joy_in[8];                /* joysticks (4 ejes + 4 de la 2.ª capa), de la interfaz, -1..1 */
+  int btn_in[GB_NBTN];            /* L, R, L3, R3 pulsados, de la interfaz */
+  int btn_prev[GB_NBTN], btn_hold[GB_NBTN];
   double lfo_ph[3];
   float lfo_prev[3], lfo_next[3];
 
