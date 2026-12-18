@@ -202,6 +202,7 @@ static struct {
   int (*open)(snd_pcm_t **, const char *, int, int);
   int (*set_params)(snd_pcm_t *, int, int, unsigned, unsigned, int, unsigned);
   long (*readi)(snd_pcm_t *, void *, unsigned long);
+  long (*writei)(snd_pcm_t *, const void *, unsigned long);
   int (*recover)(snd_pcm_t *, int, int);
   int (*close)(snd_pcm_t *);
   const char *(*strerror)(int);
@@ -222,9 +223,10 @@ static int alsa_load(void) {
   A.set_params = (int (*)(snd_pcm_t *, int, int, unsigned, unsigned, int, unsigned))dlsym(h, "snd_pcm_set_params");
   A.readi = (long (*)(snd_pcm_t *, void *, unsigned long))dlsym(h, "snd_pcm_readi");
   A.recover = (int (*)(snd_pcm_t *, int, int))dlsym(h, "snd_pcm_recover");
+  A.writei = (long (*)(snd_pcm_t *, const void *, unsigned long))dlsym(h, "snd_pcm_writei");
   A.close = (int (*)(snd_pcm_t *))dlsym(h, "snd_pcm_close");
   A.strerror = (const char *(*)(int))dlsym(h, "snd_strerror");
-  if (A.open && A.set_params && A.readi && A.recover && A.close && A.strerror) A.ok = 1;
+  if (A.open && A.set_params && A.readi && A.writei && A.recover && A.close && A.strerror) A.ok = 1;
   return A.ok > 0;
 }
 
@@ -335,6 +337,62 @@ static void play_cb(void *u, Uint8 *stream, int bytes) {
     dst += nch * c;
     n -= c;
   }
+}
+
+/* ---- salida ALSA directa: escribe en la tarjeta (por ejemplo la interfaz USB) sin pasar por
+ * SDL. un hilo pide audio a play_cb y lo escribe; g_amx hace de "lock" del audio */
+static snd_pcm_t *g_aout;
+static SDL_Thread *g_aothr;
+static atomic_int g_aorun;
+static SDL_mutex *g_amx;
+
+static int alsa_out_thread(void *u) {
+  (void)u;
+  static float buf[256 * 32];
+  int nch = g_out_nch;
+  while (atomic_load(&g_aorun)) {
+    SDL_LockMutex(g_amx);
+    play_cb(NULL, (Uint8 *)buf, (int)(256 * nch * sizeof(float)));
+    SDL_UnlockMutex(g_amx);
+    long n = A.writei(g_aout, buf, 256);
+    if (n < 0 && A.recover(g_aout, (int)n, 1) < 0) { fprintf(stderr, "alsa salida: %s\n", A.strerror((int)n)); break; }
+  }
+  return 0;
+}
+
+static void alsa_out_close(void) {
+  if (g_aothr) { atomic_store(&g_aorun, 0); SDL_WaitThread(g_aothr, NULL); g_aothr = NULL; }
+  if (g_aout) { A.close(g_aout); g_aout = NULL; }
+}
+
+static int alsa_out_open(const char *dev, int nch, char *err, size_t esz) {
+  if (!alsa_load()) { snprintf(err, esz, "no hay libasound"); return -1; }
+  int r = -1;
+  for (int tr = 0; tr < 10; tr++) {
+    if (tr) SDL_Delay(500);
+    r = A.open(&g_aout, dev, 0 /* reproducción */, 0);
+    if (r != -16) break;
+  }
+  if (r < 0) { snprintf(err, esz, "%s", A.strerror(r)); g_aout = NULL; return -1; }
+  unsigned lat = (unsigned)(4.0 * g_block / GB_SR * 1e6);
+  if (lat < 20000) lat = 20000;
+  r = A.set_params(g_aout, SND_FLOAT_LE, SND_RW_INTERLEAVED, (unsigned)nch, GB_SR, 1, lat);
+  if (r < 0) { snprintf(err, esz, "%s", A.strerror(r)); A.close(g_aout); g_aout = NULL; return -1; }
+  if (!g_amx) g_amx = SDL_CreateMutex();
+  g_out_nch = nch;
+  atomic_store(&g_aorun, 1);
+  g_aothr = SDL_CreateThread(alsa_out_thread, "alsa-out", NULL);
+  return 0;
+}
+
+/* "lock" del audio, sea SDL o la salida ALSA directa */
+static void audio_lock(void) {
+  if (g_aout) SDL_LockMutex(g_amx);
+  else if (g_play) SDL_LockAudioDevice(g_play);
+}
+static void audio_unlock(void) {
+  if (g_aout) SDL_UnlockMutex(g_amx);
+  else if (g_play) SDL_UnlockAudioDevice(g_play);
 }
 
 static float *load_wav_f32(const char *path, int *frames) {
@@ -500,19 +558,20 @@ static void set_source(int idx) {
       g_status[0] = 0;
     }
   }
-  if (g_play) SDL_LockAudioDevice(g_play);
+  audio_lock();
   float *old = g_wav;
   g_wav = nw;
   g_wav_len = nl;
   g_wav_pos = 0;
   g_cur_src = idx;
-  if (g_play) SDL_UnlockAudioDevice(g_play);
+  audio_unlock();
   free(old);
 }
 
 /* ------------------------------------------------------------------ salida y sistema de audio */
 #define MAX_OUT 32
 static char g_outs[MAX_OUT][96] = {"POR DEFECTO"}; /* 0 = la de por defecto del sistema */
+static char g_out_alsa[MAX_OUT][64];  /* no vacío: salida ALSA directa (plughw:...) */
 static int g_nout = 1, g_cur_out;
 static char g_saved_out[96], g_saved_drv[32];
 #define MAX_DRV 12
@@ -522,11 +581,29 @@ static int g_ndrv, g_cur_drv = -1;
 static void scan_outputs(void) {
   snprintf(g_outs[0], sizeof g_outs[0], "POR DEFECTO");
   g_nout = 1;
+  g_out_alsa[0][0] = 0;
   int n = SDL_GetNumAudioDevices(0);
   for (int i = 0; i < n && g_nout < MAX_OUT; i++) {
     const char *nm = SDL_GetAudioDeviceName(i, 0);
-    if (nm) snprintf(g_outs[g_nout++], sizeof g_outs[0], "%s", nm);
+    if (nm) { g_out_alsa[g_nout][0] = 0; snprintf(g_outs[g_nout++], sizeof g_outs[0], "%s", nm); }
   }
+  /* tarjetas con reproducción, directas por ALSA */
+  FILE *cf = alsa_load() ? fopen("/proc/asound/cards", "r") : NULL;
+  char line[256];
+  while (cf && fgets(line, sizeof line, cf) && g_nout < MAX_OUT) {
+    int card;
+    char id[64], drv[64], shortname[128], pth[64];
+    if (sscanf(line, " %d [%63[^] ] ]: %63s - %127[^\n]", &card, id, drv, shortname) != 4) continue;
+    snprintf(pth, sizeof pth, "/proc/asound/card%d/pcm0p", card);
+    struct stat st;
+    if (stat(pth, &st)) continue;
+    int nch = proc_channels(shortname, 0);
+    if (nch > 0) snprintf(g_outs[g_nout], sizeof g_outs[0], "%.60s (ALSA, %d can.)", shortname, nch);
+    else snprintf(g_outs[g_nout], sizeof g_outs[0], "%.60s (ALSA)", shortname);
+    snprintf(g_out_alsa[g_nout], sizeof g_out_alsa[0], "plughw:CARD=%s,DEV=0", id);
+    g_nout++;
+  }
+  if (cf) fclose(cf);
 }
 
 static void scan_drivers(void) {
@@ -547,6 +624,28 @@ static void play_cb(void *u, Uint8 *stream, int bytes);
 static int open_output(int idx) {
   if (idx < 0 || idx >= g_nout) idx = 0;
   if (g_play) { SDL_CloseAudioDevice(g_play); g_play = 0; }
+  alsa_out_close();
+  if (g_out_alsa[idx][0]) {
+    char tmp[96], err[128] = "";
+    snprintf(tmp, sizeof tmp, "%s", g_outs[idx]);
+    char *par = strstr(tmp, " (ALSA");
+    if (par) *par = 0;
+    int pc = g_force_out_ch > 0 ? g_force_out_ch : proc_channels(tmp, 0);
+    if (pc > 32) pc = 32;
+    int ok = alsa_out_open(g_out_alsa[idx], pc > 0 ? pc : 2, err, sizeof err);
+    if (ok < 0 && pc > 2) ok = alsa_out_open(g_out_alsa[idx], 2, err, sizeof err);
+    if (ok < 0) {
+      snprintf(g_status, sizeof g_status, "salida %.40s [ALSA directa]: %s", tmp, is_busy(err) ? "ocupada por PipeWire" : err);
+      printf("%s\n", g_status);
+      return -1;
+    }
+    g_cur_out = idx;
+    if (ch_find(g_out_nch, g_out_want_l, g_out_want_r) < 0) { g_out_want_l = 0; g_out_want_r = g_out_nch > 1; }
+    atomic_store(&g_out_l, g_out_want_l);
+    atomic_store(&g_out_r, g_out_want_r);
+    printf("salida %s (%s): %d canales\n", g_outs[idx], g_out_alsa[idx], g_out_nch);
+    return 0;
+  }
   const char *name = idx ? g_outs[idx] : NULL;
   SDL_AudioSpec want = {0}, have;
   want.freq = GB_SR;
@@ -666,12 +765,12 @@ static void rescan_devices(void) {
   if (g_cur_src >= 0) snprintf(src, sizeof src, "%s", g_src[g_cur_src].name);
   if (g_cur_out > 0) snprintf(out, sizeof out, "%s", g_outs[g_cur_out]);
   int srckind = g_cur_src >= 0 ? g_src[g_cur_src].kind : SRC_NONE;
-  if (g_play) SDL_LockAudioDevice(g_play);
+  audio_lock();
   scan_sources(g_extra_wav);
   int pick = -1;
   for (int i = 0; i < g_nsrc; i++) if (!strcmp(g_src[i].name, src) && g_src[i].kind == srckind) pick = i;
   if (pick >= 0) g_cur_src = pick;
-  if (g_play) SDL_UnlockAudioDevice(g_play);
+  audio_unlock();
   scan_outputs();
   int o = out[0] ? find_output(out) : 0;
   if (out[0] && o == 0) open_output_any(0); /* la salida que se usaba ya no está */
@@ -1304,7 +1403,7 @@ static void draw_matrix(int ty, const float *srcv) {
 
 static void draw(void) {
   /* copia del estado del motor */
-  if (g_play) SDL_LockAudioDevice(g_play);
+  audio_lock();
   int mode = E.mode, frz = E.freeze, rec = E.recording, rec_len = E.rec_len, loop_len = E.loop_len;
   float inpk = E.in_peak, outpk = E.out_peak;
   float rp = gb_read_pos(&E);
@@ -1312,7 +1411,7 @@ static void draw(void) {
   uint32_t wpos = E.wpos;
   float srcv[GB_NSRC];
   memcpy(srcv, E.src, sizeof srcv);
-  if (g_play) SDL_UnlockAudioDevice(g_play);
+  audio_unlock();
 
   color(C_BG, 255);
   SDL_RenderClear(R);
@@ -1505,8 +1604,8 @@ enum { A_NONE, A_UP, A_DOWN, A_LEFT, A_RIGHT, A_PPREV, A_PNEXT, A_FREEZE, A_GRAB
 
 static int g_fine, g_quit;
 
-static void lock(void) { if (g_play) SDL_LockAudioDevice(g_play); }
-static void unlock(void) { if (g_play) SDL_UnlockAudioDevice(g_play); }
+static void lock(void) { audio_lock(); }
+static void unlock(void) { audio_unlock(); }
 
 static void change_value(int dir) {
   int id = PAGES[g_page].rows[g_row];
@@ -1949,7 +2048,7 @@ int main(int argc, char **argv) {
       open_output_any(0);
       g_saved_out[0] = 0;
     }
-    if (!g_play) {
+    if (!g_play && !g_aout) {
       fprintf(stderr, "salida de audio: %s\n", g_status);
       return 1;
     }
@@ -1960,7 +2059,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < g_nsrc && pick < 0 && g_saved_src[0]; i++) if (!strcmp(g_src[i].name, g_saved_src)) pick = i;
     if (pick < 0) pick = 0;
     set_source(pick);
-    SDL_PauseAudioDevice(g_play, 0);
+    if (g_play) SDL_PauseAudioDevice(g_play, 0);
   }
 
   SDL_Window *win = NULL;
@@ -2166,7 +2265,8 @@ int main(int argc, char **argv) {
 
   if (g_orec_f) orec_toggle();
   save_cfg();
-  SDL_CloseAudioDevice(g_play);
+  if (g_play) SDL_CloseAudioDevice(g_play);
+  alsa_out_close();
   if (g_cap) SDL_CloseAudioDevice(g_cap);
   alsa_close();
   SDL_Quit();
