@@ -9,6 +9,7 @@ OUT="$DIR/diagnostico.txt"
   cat /usr/share/batocera/batocera.version 2>/dev/null
   ldd --version 2>&1 | head -1
   echo; echo "=== tarjetas de sonido"; cat /proc/asound/cards 2>&1
+  echo; echo "=== canales USB (/proc/asound/card*/stream*)"; for f in /proc/asound/card*/stream*; do echo "-- $f"; cat "$f"; done 2>&1
   echo; echo "=== dispositivos de grabación (arecord -l)"; arecord -l 2>&1
   echo; echo "=== dispositivos de reproducción (aplay -l)"; aplay -l 2>&1
   echo; echo "=== PipeWire / Pulse (fuentes)"

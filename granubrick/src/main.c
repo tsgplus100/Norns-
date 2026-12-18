@@ -47,6 +47,7 @@ typedef struct {
 static Source g_src[MAX_SRC];
 static int g_nsrc, g_cur_src = -1;
 static char g_samples_dir[256] = "samples";
+static const char *g_extra_wav; /* --wav */
 
 /* FIFO captura -> reproducción (un productor, un consumidor) */
 #define FIFO_LEN 16384
@@ -100,8 +101,45 @@ static void load_sdl_extras(void) {
   g_spec_fn = (SpecFn)SDL_LoadFunction(h, "SDL_GetAudioDeviceSpec");
   g_def_fn = (DefFn)SDL_LoadFunction(h, "SDL_GetDefaultAudioInfo");
 }
+/* canales de una tarjeta USB según el propio Linux (/proc/asound/cardN/streamM): con ALSA,
+ * SDL no informa de los canales. se busca la tarjeta cuyo nombre aparece en el del dispositivo */
+static int proc_channels(const char *devname, int iscapture) {
+  FILE *f = fopen("/proc/asound/cards", "r");
+  if (!f || !devname) { if (f) fclose(f); return 0; }
+  char line[256];
+  int best = 0;
+  while (fgets(line, sizeof line, f)) {
+    int card;
+    char id[64], drv[64], shortname[128];
+    if (sscanf(line, " %d [%63[^] ] ]: %63s - %127[^\n]", &card, id, drv, shortname) != 4) continue;
+    if (!strstr(devname, shortname) && !strstr(devname, id)) continue;
+    for (int st = 0; st < 8; st++) {
+      char path[64];
+      snprintf(path, sizeof path, "/proc/asound/card%d/stream%d", card, st);
+      FILE *g = fopen(path, "r");
+      if (!g) break;
+      int sec = -1; /* 0 = reproducción, 1 = grabación */
+      while (fgets(line, sizeof line, g)) {
+        if (!strncmp(line, "Playback:", 9)) sec = 0;
+        else if (!strncmp(line, "Capture:", 8)) sec = 1;
+        int ch;
+        char *c = strstr(line, "Channels:");
+        if (c && sec == iscapture && sscanf(c + 9, "%d", &ch) == 1 && ch > best) best = ch;
+      }
+      fclose(g);
+    }
+  }
+  fclose(f);
+  return best;
+}
+
 /* canales nativos de un dispositivo (0 = no se sabe). name NULL = el de por defecto */
 static int dev_channels(const char *name, int iscapture) {
+  const char *drv = SDL_GetCurrentAudioDriver();
+  if (name && drv && !strcmp(drv, "alsa")) {
+    int pc = proc_channels(name, iscapture);
+    if (pc > 0) return pc;
+  }
   SDL_AudioSpec sp;
   if (!name) {
     char *dn = NULL;
@@ -438,7 +476,7 @@ static int set_driver_keep(const char *drv, const char *src_keep, const char *ou
     if (SDL_AudioInit(oldn[0] ? oldn : NULL) < 0) SDL_AudioInit(NULL);
   }
   scan_drivers();
-  scan_sources(NULL);
+  scan_sources(g_extra_wav);
   scan_outputs();
   static int depth;
   if (open_output_any(find_output(out)) < 0 && ok && oldn[0] && strcmp(oldn, drv) && !depth) {
@@ -459,6 +497,29 @@ static int set_driver_keep(const char *drv, const char *src_keep, const char *ou
   g_cur_src = -1;
   set_source(pick);
   return ok ? 0 : -1;
+}
+
+/* vuelve a listar entradas y salidas (se enchufó o desenchufó algo, o el sistema las
+ * anunció tarde), sin cortar lo que está sonando si sigue existiendo */
+static void rescan_devices(void) {
+  char src[96] = "", out[96] = "";
+  if (g_cur_src >= 0) snprintf(src, sizeof src, "%s", g_src[g_cur_src].name);
+  if (g_cur_out > 0) snprintf(out, sizeof out, "%s", g_outs[g_cur_out]);
+  int srckind = g_cur_src >= 0 ? g_src[g_cur_src].kind : SRC_NONE;
+  if (g_play) SDL_LockAudioDevice(g_play);
+  scan_sources(g_extra_wav);
+  int pick = -1;
+  for (int i = 0; i < g_nsrc; i++) if (!strcmp(g_src[i].name, src) && g_src[i].kind == srckind) pick = i;
+  if (pick >= 0) g_cur_src = pick;
+  if (g_play) SDL_UnlockAudioDevice(g_play);
+  scan_outputs();
+  int o = out[0] ? find_output(out) : 0;
+  if (out[0] && o == 0) open_output_any(0); /* la salida que se usaba ya no está */
+  else g_cur_out = o;
+  if (pick < 0 && src[0]) { /* la entrada que se usaba ya no está */
+    g_cur_src = -1;
+    set_source(g_nsrc - 1); /* SILENCIO */
+  }
 }
 
 static int set_driver(const char *drv) {
@@ -886,8 +947,7 @@ static void draw_param_row(int y, int id, int sel, int mode) {
     break;
   case ROW_OUTDEV:
     nm = "SALIDA";
-    snprintf(val, sizeof val, "%s", g_outs[g_cur_out]);
-    if ((int)strlen(val) > 36) strcpy(val + 33, "...");
+    snprintf(val, sizeof val, "%.28s  %d/%d", g_outs[g_cur_out], g_cur_out + 1, g_nout);
     nv = g_nout > 1 ? (float)g_cur_out / (g_nout - 1) : 0;
     break;
   case ROW_OUTCH: {
@@ -1264,6 +1324,7 @@ static void change_value(int dir) {
   int id = PAGES[g_page].rows[g_row];
   switch (id) {
   case ROW_SOURCE: {
+    rescan_devices();
     int n = g_cur_src + dir;
     if (n < 0) n = 0;
     if (n >= g_nsrc) n = g_nsrc - 1;
@@ -1291,6 +1352,7 @@ static void change_value(int dir) {
     return;
   }
   case ROW_OUTDEV: {
+    rescan_devices();
     int n = g_cur_out + dir;
     if (n < 0 || n >= g_nout) return;
     int prev = g_cur_out;
@@ -1645,6 +1707,7 @@ int main(int argc, char **argv) {
       SDL_AudioQuit();
       SDL_AudioInit(curn[0] ? curn : NULL);
     }
+    g_extra_wav = wav;
     scan_sources(wav);
     for (int i = 0; i < g_nsrc; i++)
       printf("  fuente %d: %s %s\n", i, g_src[i].kind == SRC_CAPTURE ? "[entrada]" : g_src[i].kind == SRC_WAV ? "[wav]" : "", g_src[i].name);
@@ -1745,6 +1808,19 @@ int main(int argc, char **argv) {
       switch (ev.type) {
       case SDL_QUIT: g_quit = 1; break;
       case SDL_CONTROLLERDEVICEADDED: SDL_GameControllerOpen(ev.cdevice.which); break;
+      case SDL_AUDIODEVICEADDED:
+      case SDL_AUDIODEVICEREMOVED:
+        if (ev.type == SDL_AUDIODEVICEREMOVED && !ev.adevice.iscapture && ev.adevice.which == g_play) {
+          open_output_any(0); /* se desenchufó la salida en uso */
+          toast("salida desconectada: POR DEFECTO");
+        }
+        if (ev.type == SDL_AUDIODEVICEREMOVED && ev.adevice.iscapture && ev.adevice.which == g_cap) {
+          SDL_CloseAudioDevice(g_cap);
+          g_cap = 0;
+          toast("entrada desconectada");
+        }
+        rescan_devices();
+        break;
       case SDL_CONTROLLERBUTTONDOWN: press(map_button(ev.cbutton.button)); break;
       case SDL_CONTROLLERBUTTONUP: release(map_button(ev.cbutton.button)); break;
       case SDL_CONTROLLERAXISMOTION: {
