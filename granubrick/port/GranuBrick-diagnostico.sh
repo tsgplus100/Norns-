@@ -12,7 +12,7 @@ OUT="$DIR/diagnostico.txt"
   echo; echo "=== dispositivos de grabación (arecord -l)"; arecord -l 2>&1
   echo; echo "=== dispositivos de reproducción (aplay -l)"; aplay -l 2>&1
   echo; echo "=== PipeWire / Pulse (fuentes)"
-  (pactl list short sources || wpctl status) 2>&1 | head -40
+  (pactl list short sources; pactl list short sinks; wpctl status) 2>&1 | head -80
   echo; echo "=== USB"; lsusb 2>&1
   echo; echo "=== módulo snd-usb-audio"
   (lsmod | grep -i snd_usb) 2>&1; ls /lib/modules/*/kernel/sound/usb 2>&1 | head

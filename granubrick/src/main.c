@@ -62,17 +62,76 @@ static SDL_AudioDeviceID g_play, g_cap;
 static int g_block = 256;
 static char g_status[160] = "";
 
+/* canales: entrada y salida pueden tener más de 2 (interfaces USB). se elige un par (L+R)
+ * o un canal suelto (mono). l == r significa canal suelto. */
+static int g_in_nch = 2, g_out_nch = 2;          /* canales abiertos de verdad */
+static atomic_int g_in_l, g_in_r = 1, g_out_l, g_out_r = 1;
+static int g_in_want_l = 0, g_in_want_r = 1, g_out_want_l = 0, g_out_want_r = 1; /* lo guardado */
+static int g_force_in_ch, g_force_out_ch;        /* forzar_canales_entrada / _salida en el cfg */
+
+static int ch_nopts(int n) { return n <= 1 ? 1 : n / 2 + n; }
+static void ch_opt(int n, int k, int *l, int *r) {
+  if (n <= 1) { *l = *r = 0; return; }
+  if (k < n / 2) { *l = 2 * k; *r = 2 * k + 1; }
+  else *l = *r = k - n / 2;
+}
+static int ch_find(int n, int l, int r) {
+  for (int k = 0; k < ch_nopts(n); k++) {
+    int a, b;
+    ch_opt(n, k, &a, &b);
+    if (a == l && b == r) return k;
+  }
+  return -1;
+}
+static void ch_label(int l, int r, int n, char *b, size_t sz) {
+  if (l == r) snprintf(b, sz, "%d mono  (de %d)", l + 1, n);
+  else snprintf(b, sz, "%d+%d  (de %d)", l + 1, r + 1, n);
+}
+
+/* SDL_GetAudioDeviceSpec / SDL_GetDefaultAudioInfo solo existen en SDL >= 2.0.16 / 2.24:
+ * se buscan al vuelo para que el programa arranque también con una SDL más vieja */
+typedef int (*SpecFn)(int, int, SDL_AudioSpec *);
+typedef int (*DefFn)(char **, SDL_AudioSpec *, int);
+static SpecFn g_spec_fn;
+static DefFn g_def_fn;
+static void load_sdl_extras(void) {
+  void *h = SDL_LoadObject("libSDL2-2.0.so.0");
+  if (!h) return;
+  g_spec_fn = (SpecFn)SDL_LoadFunction(h, "SDL_GetAudioDeviceSpec");
+  g_def_fn = (DefFn)SDL_LoadFunction(h, "SDL_GetDefaultAudioInfo");
+}
+/* canales nativos de un dispositivo (0 = no se sabe). name NULL = el de por defecto */
+static int dev_channels(const char *name, int iscapture) {
+  SDL_AudioSpec sp;
+  if (!name) {
+    char *dn = NULL;
+    if (g_def_fn && g_def_fn(&dn, &sp, iscapture) == 0) { SDL_free(dn); return sp.channels; }
+    return 0;
+  }
+  if (!g_spec_fn) return 0;
+  int n = SDL_GetNumAudioDevices(iscapture);
+  for (int i = 0; i < n; i++) {
+    const char *nm = SDL_GetAudioDeviceName(i, iscapture);
+    if (nm && !strcmp(nm, name) && g_spec_fn(i, iscapture, &sp) == 0) return sp.channels;
+  }
+  return 0;
+}
+
 static void cap_cb(void *u, Uint8 *stream, int bytes) {
   (void)u;
   const float *x = (const float *)stream;
-  int n = bytes / (int)(2 * sizeof(float));
+  int nch = g_in_nch, cl = atomic_load_explicit(&g_in_l, memory_order_relaxed),
+      cr = atomic_load_explicit(&g_in_r, memory_order_relaxed);
+  if (cl >= nch) cl = 0;
+  if (cr >= nch) cr = cl;
+  int n = bytes / (int)(nch * sizeof(float));
   unsigned w = atomic_load_explicit(&g_fifo_w, memory_order_relaxed);
   unsigned r = atomic_load_explicit(&g_fifo_r, memory_order_acquire);
   for (int i = 0; i < n; i++) {
     if (w - r >= FIFO_LEN) break; /* lleno: se descarta */
     unsigned k = w % FIFO_LEN;
-    g_fifo[2 * k] = x[2 * i];
-    g_fifo[2 * k + 1] = x[2 * i + 1];
+    g_fifo[2 * k] = x[nch * i + cl];
+    g_fifo[2 * k + 1] = x[nch * i + cr];
     w++;
   }
   atomic_store_explicit(&g_fifo_w, w, memory_order_release);
@@ -119,13 +178,22 @@ static atomic_int g_orec_on;
 
 static void play_cb(void *u, Uint8 *stream, int bytes) {
   (void)u;
-  static float in[2 * 1024];
-  float *out = (float *)stream;
-  int n = bytes / (int)(2 * sizeof(float));
+  static float in[2 * 1024], out[2 * 1024];
+  float *dst = (float *)stream;
+  int nch = g_out_nch, cl = atomic_load_explicit(&g_out_l, memory_order_relaxed),
+      cr = atomic_load_explicit(&g_out_r, memory_order_relaxed);
+  if (cl >= nch) cl = 0;
+  if (cr >= nch) cr = cl;
+  memset(stream, 0, (size_t)bytes);
+  int n = bytes / (int)(nch * sizeof(float));
   while (n > 0) {
     int c = n > 1024 ? 1024 : n;
     fill_input(in, c);
     gb_process(&E, in, out, c);
+    if (cl == cr)
+      for (int i = 0; i < c; i++) dst[nch * i + cl] = 0.5f * (out[2 * i] + out[2 * i + 1]);
+    else
+      for (int i = 0; i < c; i++) { dst[nch * i + cl] = out[2 * i]; dst[nch * i + cr] = out[2 * i + 1]; }
     if (atomic_load_explicit(&g_orec_on, memory_order_relaxed)) {
       unsigned w = atomic_load_explicit(&g_orec_w, memory_order_relaxed);
       unsigned r = atomic_load_explicit(&g_orec_r, memory_order_acquire);
@@ -135,7 +203,7 @@ static void play_cb(void *u, Uint8 *stream, int bytes) {
       }
       atomic_store_explicit(&g_orec_w, w, memory_order_release);
     }
-    out += 2 * c;
+    dst += nch * c;
     n -= c;
   }
 }
@@ -225,14 +293,24 @@ static void set_source(int idx) {
     SDL_AudioSpec want = {0}, have;
     want.freq = GB_SR;
     want.format = AUDIO_F32SYS;
-    want.channels = 2;
+    int dc = g_force_in_ch > 0 ? g_force_in_ch : dev_channels(s->path, 1);
+    want.channels = (Uint8)(dc > 0 ? (dc > 32 ? 32 : dc) : 2);
     want.samples = (Uint16)g_block;
     want.callback = cap_cb;
     atomic_store(&g_fifo_w, 0);
     atomic_store(&g_fifo_r, 0);
-    g_cap = SDL_OpenAudioDevice(s->path, 1, &want, &have, 0);
+    g_cap = SDL_OpenAudioDevice(s->path, 1, &want, &have, SDL_AUDIO_ALLOW_CHANNELS_CHANGE);
+    if (!g_cap && want.channels != 2) { /* no aceptó sus propios canales: estéreo */
+      want.channels = 2;
+      g_cap = SDL_OpenAudioDevice(s->path, 1, &want, &have, 0);
+    }
     if (!g_cap) snprintf(g_status, sizeof g_status, "entrada: %s", SDL_GetError());
     else {
+      g_in_nch = have.channels > 0 ? have.channels : 2;
+      if (ch_find(g_in_nch, g_in_want_l, g_in_want_r) < 0) { g_in_want_l = 0; g_in_want_r = g_in_nch > 1; }
+      atomic_store(&g_in_l, g_in_want_l);
+      atomic_store(&g_in_r, g_in_want_r);
+      printf("entrada %s: %d canales (usa %d+%d)\n", s->name, g_in_nch, g_in_want_l + 1, g_in_want_r + 1);
       SDL_PauseAudioDevice(g_cap, 0);
       g_status[0] = 0;
     }
@@ -245,6 +323,111 @@ static void set_source(int idx) {
   g_cur_src = idx;
   if (g_play) SDL_UnlockAudioDevice(g_play);
   free(old);
+}
+
+/* ------------------------------------------------------------------ salida y sistema de audio */
+#define MAX_OUT 32
+static char g_outs[MAX_OUT][96] = {"POR DEFECTO"}; /* 0 = la de por defecto del sistema */
+static int g_nout = 1, g_cur_out;
+static char g_saved_out[96], g_saved_drv[32];
+#define MAX_DRV 12
+static const char *g_drvs[MAX_DRV];
+static int g_ndrv, g_cur_drv = -1;
+
+static void scan_outputs(void) {
+  snprintf(g_outs[0], sizeof g_outs[0], "POR DEFECTO");
+  g_nout = 1;
+  int n = SDL_GetNumAudioDevices(0);
+  for (int i = 0; i < n && g_nout < MAX_OUT; i++) {
+    const char *nm = SDL_GetAudioDeviceName(i, 0);
+    if (nm) snprintf(g_outs[g_nout++], sizeof g_outs[0], "%s", nm);
+  }
+}
+
+static void scan_drivers(void) {
+  g_ndrv = 0;
+  for (int i = 0; i < SDL_GetNumAudioDrivers() && g_ndrv < MAX_DRV; i++) {
+    const char *d = SDL_GetAudioDriver(i);
+    if (!strcmp(d, "disk") || !strcmp(d, "dummy")) continue;
+    g_drvs[g_ndrv++] = d;
+  }
+  const char *cur = SDL_GetCurrentAudioDriver();
+  g_cur_drv = -1;
+  for (int i = 0; cur && i < g_ndrv; i++) if (!strcmp(g_drvs[i], cur)) g_cur_drv = i;
+}
+
+static void play_cb(void *u, Uint8 *stream, int bytes);
+
+/* abre la salida idx (0 = por defecto). devuelve 0 si va bien */
+static int open_output(int idx) {
+  if (idx < 0 || idx >= g_nout) idx = 0;
+  if (g_play) { SDL_CloseAudioDevice(g_play); g_play = 0; }
+  const char *name = idx ? g_outs[idx] : NULL;
+  SDL_AudioSpec want = {0}, have;
+  want.freq = GB_SR;
+  want.format = AUDIO_F32SYS;
+  int dc = g_force_out_ch > 0 ? g_force_out_ch : dev_channels(name, 0);
+  want.channels = (Uint8)(dc > 0 ? (dc > 32 ? 32 : dc) : 2);
+  want.samples = (Uint16)g_block;
+  want.callback = play_cb;
+  g_play = SDL_OpenAudioDevice(name, 0, &want, &have, SDL_AUDIO_ALLOW_CHANNELS_CHANGE);
+  if (!g_play && want.channels != 2) {
+    want.channels = 2;
+    g_play = SDL_OpenAudioDevice(name, 0, &want, &have, 0);
+  }
+  if (!g_play && idx) { /* esa salida no abre: la de por defecto */
+    snprintf(g_status, sizeof g_status, "salida: %s", SDL_GetError());
+    open_output(0);
+    return -1;
+  }
+  if (!g_play) { snprintf(g_status, sizeof g_status, "salida: %s", SDL_GetError()); return -1; }
+  g_cur_out = idx;
+  g_out_nch = have.channels > 0 ? have.channels : 2;
+  if (ch_find(g_out_nch, g_out_want_l, g_out_want_r) < 0) { g_out_want_l = 0; g_out_want_r = g_out_nch > 1; }
+  atomic_store(&g_out_l, g_out_want_l);
+  atomic_store(&g_out_r, g_out_want_r);
+  printf("salida %s: %d canales, %d Hz, %d muestras por bloque (usa %d+%d)\n", g_outs[idx], g_out_nch, have.freq,
+         have.samples, g_out_want_l + 1, g_out_want_r + 1);
+  SDL_PauseAudioDevice(g_play, 0);
+  return 0;
+}
+
+static int find_output(const char *name) {
+  for (int i = 1; i < g_nout; i++) if (!strcmp(g_outs[i], name)) return i;
+  return 0;
+}
+
+static void scan_sources(const char *extra_wav);
+
+/* cambia el sistema de audio (pulseaudio, pipewire, alsa...): con ALSA se ven las
+ * tarjetas directamente, con todos sus canales */
+static int set_driver(const char *drv) {
+  char src[96] = "", out[96] = "";
+  if (g_cur_src >= 0) snprintf(src, sizeof src, "%s", g_src[g_cur_src].name);
+  snprintf(out, sizeof out, "%s", g_cur_out ? g_outs[g_cur_out] : "");
+  const char *old = SDL_GetCurrentAudioDriver();
+  char oldn[32];
+  snprintf(oldn, sizeof oldn, "%s", old ? old : "");
+  if (g_cap) { SDL_CloseAudioDevice(g_cap); g_cap = 0; }
+  if (g_play) { SDL_CloseAudioDevice(g_play); g_play = 0; }
+  SDL_AudioQuit();
+  int ok = SDL_AudioInit(drv) == 0;
+  if (!ok) {
+    snprintf(g_status, sizeof g_status, "%s: %s", drv, SDL_GetError());
+    if (SDL_AudioInit(oldn[0] ? oldn : NULL) < 0) SDL_AudioInit(NULL);
+  }
+  scan_drivers();
+  scan_sources(NULL);
+  scan_outputs();
+  open_output(find_output(out));
+  int pick = 0;
+  for (int i = 0; i < g_nsrc; i++) if (!strcmp(g_src[i].name, src)) pick = i;
+  if (src[0] && strcmp(g_src[pick].name, src)) { /* la entrada no existe en este sistema: la primera */
+    pick = 0;
+  }
+  g_cur_src = -1;
+  set_source(pick);
+  return ok ? 0 : -1;
 }
 
 /* ------------------------------------------------------------------ ajustes */
@@ -293,6 +476,12 @@ static int read_settings(const char *path, float *p, float (*mod)[P_COUNT], int 
     }
     if (sys) {
       if (!strcmp(k, "source")) { snprintf(g_saved_src, sizeof g_saved_src, "%s", v); continue; }
+      if (!strcmp(k, "salida")) { snprintf(g_saved_out, sizeof g_saved_out, "%s", v); continue; }
+      if (!strcmp(k, "audio")) { snprintf(g_saved_drv, sizeof g_saved_drv, "%s", v); continue; }
+      if (!strcmp(k, "canales_entrada")) { sscanf(v, "%d %d", &g_in_want_l, &g_in_want_r); continue; }
+      if (!strcmp(k, "canales_salida")) { sscanf(v, "%d %d", &g_out_want_l, &g_out_want_r); continue; }
+      if (!strcmp(k, "forzar_canales_entrada")) { g_force_in_ch = atoi(v); continue; }
+      if (!strcmp(k, "forzar_canales_salida")) { g_force_out_ch = atoi(v); continue; }
       if (!strcmp(k, "escala")) { parse_scale(v); continue; }
       if (!strncmp(k, "joy_", 4)) {
         for (int j = 0; j < NJOY; j++)
@@ -332,6 +521,12 @@ static void save_cfg(void) {
   if (!f) return;
   write_settings(f, 1);
   if (g_cur_src >= 0) fprintf(f, "source %s\n", g_src[g_cur_src].name);
+  if (g_cur_drv >= 0) fprintf(f, "audio %s\n", g_drvs[g_cur_drv]);
+  if (g_cur_out > 0) fprintf(f, "salida %s\n", g_outs[g_cur_out]);
+  fprintf(f, "canales_entrada %d %d\n", g_in_want_l, g_in_want_r);
+  fprintf(f, "canales_salida %d %d\n", g_out_want_l, g_out_want_r);
+  if (g_force_in_ch > 0) fprintf(f, "forzar_canales_entrada %d\n", g_force_in_ch);
+  if (g_force_out_ch > 0) fprintf(f, "forzar_canales_salida %d\n", g_force_out_ch);
   fprintf(f, "escala");
   for (int i = 0; i < E.custom_n; i++) fprintf(f, " %g", E.custom_scale[i]);
   fprintf(f, "\n");
@@ -572,6 +767,10 @@ static void bibar(int x, int y, int w, int h, float v, Col c) {
 #define ROW_SLOT (-3)
 #define ROW_LOAD (-4)
 #define ROW_SAVE (-5)
+#define ROW_DRIVER (-6)
+#define ROW_INCH (-7)
+#define ROW_OUTDEV (-8)
+#define ROW_OUTCH (-9)
 #define NROWS 5
 typedef struct { const char *name; int rows[NROWS]; int n; } Page;
 static const Page PAGES[] = {
@@ -593,6 +792,7 @@ static const Page PAGES[] = {
   {"MORPH", {P_MORPH_A, P_MORPH_B, P_MORPH}, 3},
   {"MEMORIA", {ROW_SLOT, ROW_LOAD, ROW_SAVE}, 3},
   {"ENTRADA", {ROW_SOURCE, P_INGAIN, P_GATE, P_VOL, ROW_RECOUT}, 5},
+  {"AUDIO", {ROW_DRIVER, ROW_SOURCE, ROW_INCH, ROW_OUTDEV, ROW_OUTCH}, 5},
   {"SIST.", {P_JOYL_MODE, P_JOYR_MODE, P_JOY_SMOOTH, P_BTN_RAMP, P_PAGE_BTNS}, 5},
 };
 #define NPAGES ((int)(sizeof PAGES / sizeof PAGES[0]))
@@ -636,6 +836,32 @@ static void draw_param_row(int y, int id, int sel, int mode) {
     if ((int)strlen(val) > 36) strcpy(val + 33, "...");
     nv = g_nsrc > 1 ? (float)g_cur_src / (g_nsrc - 1) : 0;
     break;
+  case ROW_DRIVER:
+    nm = "SISTEMA";
+    snprintf(val, sizeof val, "%s", g_cur_drv >= 0 ? g_drvs[g_cur_drv] : "-");
+    nv = g_ndrv > 1 && g_cur_drv >= 0 ? (float)g_cur_drv / (g_ndrv - 1) : 0;
+    break;
+  case ROW_INCH:
+    nm = "CANALES ENTRADA";
+    if (g_cur_src >= 0 && g_src[g_cur_src].kind == SRC_CAPTURE && g_cap) {
+      ch_label(atomic_load(&g_in_l), atomic_load(&g_in_r), g_in_nch, val, sizeof val);
+      int k = ch_find(g_in_nch, atomic_load(&g_in_l), atomic_load(&g_in_r));
+      nv = ch_nopts(g_in_nch) > 1 ? (float)k / (ch_nopts(g_in_nch) - 1) : 0;
+    } else { snprintf(val, sizeof val, "-"); dim = 1; bar = 0; }
+    break;
+  case ROW_OUTDEV:
+    nm = "SALIDA";
+    snprintf(val, sizeof val, "%s", g_outs[g_cur_out]);
+    if ((int)strlen(val) > 36) strcpy(val + 33, "...");
+    nv = g_nout > 1 ? (float)g_cur_out / (g_nout - 1) : 0;
+    break;
+  case ROW_OUTCH: {
+    nm = "CANALES SALIDA";
+    ch_label(atomic_load(&g_out_l), atomic_load(&g_out_r), g_out_nch, val, sizeof val);
+    int k = ch_find(g_out_nch, atomic_load(&g_out_l), atomic_load(&g_out_r));
+    nv = ch_nopts(g_out_nch) > 1 ? (float)k / (ch_nopts(g_out_nch) - 1) : 0;
+    break;
+  }
   case ROW_RECOUT:
     nm = "GRABAR SALIDA";
     if (g_orec_f) snprintf(val, sizeof val, "REC %u:%02u", g_orec_frames / GB_SR / 60, g_orec_frames / GB_SR % 60);
@@ -1009,6 +1235,41 @@ static void change_value(int dir) {
     if (n != g_cur_src) set_source(n);
     return;
   }
+  case ROW_DRIVER: {
+    if (g_ndrv < 2) return;
+    int n = g_cur_drv + dir;
+    if (n < 0 || n >= g_ndrv) return;
+    set_driver(g_drvs[n]);
+    char t[96];
+    snprintf(t, sizeof t, "audio: %s", SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "-");
+    toast(t);
+    return;
+  }
+  case ROW_INCH: {
+    if (!g_cap) return;
+    int k = ch_find(g_in_nch, atomic_load(&g_in_l), atomic_load(&g_in_r)) + dir, l, r;
+    if (k < 0 || k >= ch_nopts(g_in_nch)) return;
+    ch_opt(g_in_nch, k, &l, &r);
+    g_in_want_l = l, g_in_want_r = r;
+    atomic_store(&g_in_l, l);
+    atomic_store(&g_in_r, r);
+    return;
+  }
+  case ROW_OUTDEV: {
+    int n = g_cur_out + dir;
+    if (n < 0 || n >= g_nout) return;
+    open_output(n);
+    return;
+  }
+  case ROW_OUTCH: {
+    int k = ch_find(g_out_nch, atomic_load(&g_out_l), atomic_load(&g_out_r)) + dir, l, r;
+    if (k < 0 || k >= ch_nopts(g_out_nch)) return;
+    ch_opt(g_out_nch, k, &l, &r);
+    g_out_want_l = l, g_out_want_r = r;
+    atomic_store(&g_out_l, l);
+    atomic_store(&g_out_r, r);
+    return;
+  }
   case ROW_RECOUT: if (dir > 0 || g_orec_f) orec_toggle(); return;
   case ROW_SLOT: g_mem_slot = (g_mem_slot + dir + 7) % 8 + 1; return;
   case ROW_LOAD: if (dir > 0) mem_load(g_mem_slot); return;
@@ -1306,24 +1567,55 @@ int main(int argc, char **argv) {
   if (SDL_Init(sub) < 0) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
 
   if (!shot) {
-    printf("driver de audio: %s\n", SDL_GetCurrentAudioDriver());
+    load_sdl_extras();
+    /* sistema de audio guardado (si no se eligió uno con SDL_AUDIODRIVER) */
+    if (g_saved_drv[0] && !getenv("SDL_AUDIODRIVER")) {
+      const char *cur = SDL_GetCurrentAudioDriver();
+      if (!cur || strcmp(cur, g_saved_drv)) {
+        SDL_AudioQuit();
+        if (SDL_AudioInit(g_saved_drv) < 0) {
+          fprintf(stderr, "audio %s: %s\n", g_saved_drv, SDL_GetError());
+          SDL_AudioInit(NULL);
+        }
+      }
+    }
+    scan_drivers();
+    printf("sistemas de audio:");
+    for (int i = 0; i < g_ndrv; i++) printf(" %s", g_drvs[i]);
+    printf("\nsistema de audio en uso: %s\n", SDL_GetCurrentAudioDriver());
+    if (list) {
+      /* todos los sistemas, con sus dispositivos y canales */
+      const char *cur = SDL_GetCurrentAudioDriver();
+      char curn[32];
+      snprintf(curn, sizeof curn, "%s", cur ? cur : "");
+      for (int d = 0; d < g_ndrv; d++) {
+        const char *dn = g_drvs[d];
+        SDL_AudioQuit();
+        if (SDL_AudioInit(dn) < 0) { printf("[%s] no disponible: %s\n", dn, SDL_GetError()); continue; }
+        printf("[%s]\n", dn);
+        for (int c = 1; c >= 0; c--)
+          for (int i = 0; i < SDL_GetNumAudioDevices(c); i++) {
+            const char *nm = SDL_GetAudioDeviceName(i, c);
+            printf("  %s: %s  (%d canales)\n", c ? "entrada" : "salida", nm, dev_channels(nm, c));
+          }
+        printf("  salida por defecto: %d canales\n", dev_channels(NULL, 0));
+      }
+      SDL_AudioQuit();
+      SDL_AudioInit(curn[0] ? curn : NULL);
+    }
     scan_sources(wav);
     for (int i = 0; i < g_nsrc; i++)
       printf("  fuente %d: %s %s\n", i, g_src[i].kind == SRC_CAPTURE ? "[entrada]" : g_src[i].kind == SRC_WAV ? "[wav]" : "", g_src[i].name);
-    for (int i = 0; i < SDL_GetNumAudioDevices(0); i++) printf("  salida %d: %s\n", i, SDL_GetAudioDeviceName(i, 0));
+    scan_outputs();
+    for (int i = 1; i < g_nout; i++) printf("  salida %d: %s\n", i, g_outs[i]);
     for (int i = 0; i < SDL_NumJoysticks(); i++)
       printf("  mando %d: %s (%s)\n", i, SDL_JoystickNameForIndex(i), SDL_IsGameController(i) ? "con mapeo" : "sin mapeo");
     if (list) { SDL_Quit(); return 0; }
 
-    SDL_AudioSpec want = {0}, have;
-    want.freq = GB_SR;
-    want.format = AUDIO_F32SYS;
-    want.channels = 2;
-    want.samples = (Uint16)g_block;
-    want.callback = play_cb;
-    g_play = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-    if (!g_play) { fprintf(stderr, "salida de audio: %s\n", SDL_GetError()); return 1; }
-    printf("salida: %d Hz, %d muestras por bloque\n", have.freq, have.samples);
+    if (open_output(g_saved_out[0] ? find_output(g_saved_out) : 0) < 0 && !g_play) {
+      fprintf(stderr, "salida de audio: %s\n", g_status);
+      return 1;
+    }
 
     /* fuente inicial: --wav, la guardada, la primera entrada, o silencio */
     int pick = -1;

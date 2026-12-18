@@ -66,6 +66,7 @@ Si prefieres las páginas en L1/R1 y los botones de modulación en L2/R2, cámbi
 | **MORPH** | MEMORIA A · MEMORIA B · MORPH A>B |
 | **MEMORIA** | elegir 1–8 · CARGAR · GUARDAR |
 | **ENTRADA** | ENTRADA (micrófono, interfaz USB, archivos `.wav` de `samples/`) · GANANCIA IN · PUERTA · VOLUMEN · GRABAR SALIDA |
+| **AUDIO** | SISTEMA (pulseaudio, pipewire, alsa…) · ENTRADA · CANALES ENTRADA (1+2, 3+4… o un canal suelto en mono) · SALIDA (dispositivo) · CANALES SALIDA |
 | **SIST.** | JOY IZQ / DER (DIRECTO: al soltar vuelve a 0; RETENER: se queda) · SUAVIZ. JOY · RAMPA BOTONES · PÁGINAS CON |
 
 Los parámetros en gris no hacen nada en el modo actual: por ejemplo, VELOCIDAD en LIVE.
@@ -194,6 +195,24 @@ Si notas cortes, sube el búfer: `./granubrick --buffer 512` (por defecto 256 mu
 
 También puedes entrar por SSH (`ssh root@knulli`, contraseña de fábrica `linux`) y lanzar
 `/userdata/roms/ports/GranuBrick.sh` para ver los mensajes.
+
+## Interfaces USB: elegir entrada, salida y canales
+
+Página **AUDIO** (la penúltima):
+
+- **SISTEMA**: por dónde habla con el audio. Con *pulseaudio* o *pipewire* (lo normal en Knulli) la
+  interfaz aparece con el nombre que le da el sistema. Si no aparecen todos sus canales, prueba
+  **alsa**: ahí se ve cada tarjeta directamente (`hw:CARD=...`), con todos sus canales.
+- **ENTRADA**: el dispositivo (o un `.wav`).
+- **CANALES ENTRADA**: primero los pares (1+2, 3+4…) y después cada canal suelto (`3 mono` = el
+  canal 3 a los dos lados). Muestra cuántos canales tiene el dispositivo: `3+4 (de 4)`.
+- **SALIDA**: POR DEFECTO o un dispositivo concreto.
+- **CANALES SALIDA**: el par donde sale el granulador (los demás quedan en silencio) o un canal
+  suelto (sale en mono).
+
+Todo se guarda y se recupera al abrir. Si el sistema no informa de los canales (SDL antigua) se abre
+en estéreo; se puede forzar en `granubrick.cfg` con `forzar_canales_entrada 4` /
+`forzar_canales_salida 4`. `GranuBrick-diagnostico` lista cada sistema con sus dispositivos y canales.
 
 ## Instalación en otros firmwares
 
