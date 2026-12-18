@@ -1,5 +1,7 @@
 /* prueba offline del motor: procesa un WAV como si fuera la entrada en vivo.
- *   render in.wav out.wav SEGUNDOS [param=valor ...] [grab@T] [stretch@T] [live@T] [freeze@T] [rec@T]
+ *   render in.wav out.wav SEGUNDOS [param=valor ...] [mod=fuente:param:cantidad] [joy=N:valor]
+ *          [grab@T] [stretch@T] [live@T] [freeze@T] [rec@T]
+ *   fuentes: lfo1 lfo2 lfo3 jlx jly jrx jry; cantidad en % (-100..100); joy N = 0..3 (lx ly rx ry), valor -1..1
  * el WAV de entrada se repite si es más corto. también mide el tiempo de CPU. */
 #include "../src/engine.h"
 #include <math.h>
@@ -8,9 +10,6 @@
 #include <string.h>
 #include <time.h>
 
-static const char *KEYS[P_COUNT] = {
-  "size", "dens", "jitter", "shape", "pitch", "prnd", "rev", "pan", "delay", "spray",
-  "speed", "grab", "fb", "cutoff", "reso", "mix", "ingain", "vol"};
 
 static float *load_wav(const char *path, int *frames) {
   FILE *f = fopen(path, "rb");
@@ -84,9 +83,23 @@ int main(int argc, char **argv) {
     char *eq = strchr(argv[i], '='), *at = strchr(argv[i], '@');
     if (eq) {
       *eq = 0;
-      int k;
-      for (k = 0; k < P_COUNT; k++) if (!strcmp(KEYS[k], argv[i])) break;
-      if (k == P_COUNT) { fprintf(stderr, "parámetro desconocido %s\n", argv[i]); return 1; }
+      if (!strcmp(argv[i], "mod")) {
+        char sk[16], pk[32];
+        float amt;
+        int sidx, pidx;
+        if (sscanf(eq + 1, "%15[^:]:%31[^:]:%f", sk, pk, &amt) != 3 || (sidx = gb_src_by_key(sk)) < 0 ||
+            (pidx = gb_param_by_key(pk)) < 0) { fprintf(stderr, "mod mal escrito: %s\n", eq + 1); return 1; }
+        e.mod[sidx][pidx] = amt / 100.f;
+        continue;
+      }
+      if (!strcmp(argv[i], "joy")) {
+        int j; float v;
+        if (sscanf(eq + 1, "%d:%f", &j, &v) != 2 || j < 0 || j > 3) { fprintf(stderr, "joy mal escrito\n"); return 1; }
+        e.joy_in[j] = v;
+        continue;
+      }
+      int k = gb_param_by_key(argv[i]);
+      if (k < 0) { fprintf(stderr, "parámetro desconocido %s\n", argv[i]); return 1; }
       e.p[k] = (float)atof(eq + 1);
     } else if (at && nev < 32) {
       *at = 0;
