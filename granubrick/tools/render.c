@@ -1,7 +1,7 @@
 /* prueba offline del motor: procesa un WAV como si fuera la entrada en vivo.
  *   render in.wav out.wav SEGUNDOS [param=valor ...] [mod=fuente:param:cantidad] [joy=N:valor]
- *          [grab@T] [stretch@T] [live@T] [freeze@T] [rec@T]
- *   fuentes: lfo1 lfo2 lfo3 jlx jly jrx jry; cantidad en % (-100..100); joy N = 0..3 (lx ly rx ry), valor -1..1
+ *          [grab@T] [stretch@T] [live@T] [freeze@T] [rec@T] [btnl_on@T btnl_off@T btnr_on@T btnr_off@T]
+ *   fuentes: lfo1 lfo2 lfo3 jlx jly jrx jry btnl btnl_hold btnr btnr_hold env rnd; cantidad en % (-100..100); joy N = 0..3 (lx ly rx ry), valor -1..1
  * el WAV de entrada se repite si es más corto. también mide el tiempo de CPU. */
 #include "../src/engine.h"
 #include <math.h>
@@ -116,7 +116,11 @@ int main(int argc, char **argv) {
     for (int i = 0; i < nev; i++)
       if (!ev[i].done && pos >= ev[i].t * GB_SR) {
         ev[i].done = 1;
-        if (!strcmp(ev[i].what, "grab")) { gb_grab(&e); e.mode = GB_MODE_STRETCH; }
+        if (!strcmp(ev[i].what, "grab")) { gb_grab(&e); gb_set_mode(&e, GB_MODE_STRETCH); }
+        else if (!strcmp(ev[i].what, "btnl_on")) e.btn_in[0] = 1;
+        else if (!strcmp(ev[i].what, "btnl_off")) e.btn_in[0] = 0;
+        else if (!strcmp(ev[i].what, "btnr_on")) e.btn_in[1] = 1;
+        else if (!strcmp(ev[i].what, "btnr_off")) e.btn_in[1] = 0;
         else if (!strcmp(ev[i].what, "stretch")) gb_set_mode(&e, GB_MODE_STRETCH);
         else if (!strcmp(ev[i].what, "live")) gb_set_mode(&e, GB_MODE_LIVE);
         else if (!strcmp(ev[i].what, "freeze")) gb_toggle_freeze(&e);

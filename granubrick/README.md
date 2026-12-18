@@ -1,96 +1,165 @@
 # GRANUBRICK
 
 Granulador y timestretch en tiempo real para la **TrimUI Brick**, con **entrada de audio en vivo**,
-3 LFO y los 2 joysticks como fuentes de modulación de cualquier parámetro.
-Es una app nativa (C + SDL2) para ARM64. También funciona en cualquier Linux con SDL2.
+efectos (delay, reverb, imagen estéreo, motion), 3 LFO, y los 2 joysticks y los botones L/R como
+fuentes de modulación de cualquier parámetro.
 
 > ⚠️ **Usa auriculares.** Si entras por el micrófono y sales por el altavoz, se acopla.
 
 ## Dos modos
 
-- **LIVE**: graba la entrada todo el tiempo en un búfer de 10,9 s y lanza granos desde un punto
-  `RETARDO` por detrás del presente. Con **FREEZE** (A) deja de grabar y sigue granulando lo que tiene.
-  `FEEDBACK` devuelve los granos al búfer: nubes que se van acumulando.
-- **STRETCH**: un cabezal recorre un **bucle** a `VELOCIDAD` (de −200 % a +200 %) y los granos
-  se leen alrededor de él, así que el tiempo y el tono van por separado:
+- **LIVE**: graba la entrada todo el tiempo en un búfer de 10,9 s y lanza granos desde un punto del
+  pasado (`RETARDO` + `SCAN`). Con **FREEZE** deja de grabar y sigue granulando lo que tiene.
+- **STRETCH**: un cabezal recorre un **bucle** a `VELOCIDAD` (de −200 % a +200 %) y los granos se leen
+  alrededor de él, así que el tiempo y el tono van por separado:
   - 25 % estira la duración 4 veces con el mismo tono;
-  - 0 % (o FREEZE) congela un instante;
+  - 0 % congela un instante;
   - los valores negativos van hacia atrás.
 
   El bucle se llena de dos formas:
-  - **B (ATRAPAR)**: copia los últimos `CAPTURA` segundos de la entrada y entra en STRETCH al instante.
-  - **Y (GRABAR)**: empieza a grabar, y al pulsar otra vez para y entra en STRETCH. Hasta 30 s.
+  - **B (ATRAPAR)**: copia los últimos `CAPTURA` segundos de la entrada.
+  - **Y (GRABAR)**: graba hasta que vuelves a pulsar, como mucho 30 s.
+
+  El modo se cambia en la pestaña **STRETCH** o con SELECT + A.
 
 ## Controles
 
 | botón | acción |
 |---|---|
 | cruceta ↑ ↓ | elegir parámetro |
-| cruceta ← → | cambiar valor (mantener = repetir) |
-| L1 / R1 | página: GRANO · FORMA · SCAN · TONO · MEZCLA · LFO 1 · LFO 2 · LFO 3 · SIST. |
+| cruceta ← → | cambiar valor (mantener = repetir; con SELECT, ajuste fino) |
+| **L2 / R2** | página anterior / siguiente (también SELECT + ↑ / ↓) |
+| **L1 / R1** (índices) | **botones de modulación**: fuentes BOTÓN L / R |
 | A | FREEZE |
-| B | ATRAPAR (últimos `CAPTURA` s → STRETCH) |
-| X | LIVE ⇄ STRETCH |
+| B | ATRAPAR (últimos `CAPTURA` s → STRETCH); en INFO y en la matriz, volver |
+| **X** | **INFO**: los 3 slots de modulación del parámetro elegido |
 | Y | GRABAR bucle (empezar / parar) |
-| **R2** o **SELECT + A** | **MOD**: qué fuentes modulan el parámetro elegido |
-| joystick izquierdo / derecho | fuentes de modulación (cada uno da X e Y) |
-| L3 / R3 (pulsar el joystick) | devolver ese joystick al centro (útil en modo RETENER) |
-| SELECT mantenido | ajuste fino |
-| START | valor por defecto del parámetro |
-| SELECT + START, o MENU | salir (los ajustes y la modulación se guardan en `granubrick.cfg`) |
+| SELECT + X | MATRIZ: todos los ruteos |
+| SELECT + A | LIVE ⇄ STRETCH |
+| SELECT + Y | grabar la salida a WAV (empezar / parar) |
+| START | valor por defecto del parámetro (en INFO: quitar el ruteo) |
+| joysticks | fuentes de modulación (X e Y de cada uno) |
+| L3 / R3 (pulsar el joystick) | devolver ese joystick al centro (para el modo RETENER) |
+| SELECT + START, o MENU | salir; los ajustes y la modulación se guardan en `granubrick.cfg` |
 
-## Parámetros
+Si prefieres las páginas en L1/R1 y los botones de modulación en L2/R2, cámbialo en **SIST. → PÁGINAS CON**.
 
-| página | parámetro | qué hace |
-|---|---|---|
-| GRANO | TAMAÑO | duración de cada grano (5 ms – 1 s) |
-| | DENSIDAD | cuántos granos se solapan (0,5 – 16) |
-| | IRREGULAR | 0 % = granos a ritmo fijo, 100 % = al azar |
-| | DISPERSIÓN | *spread*: cada grano lee en un punto al azar alrededor del cabezal (0 – 1 s) |
-| FORMA | ATAQUE | subida de cada grano, en % de su duración (suaviza el inicio) |
-| | RELEASE | bajada de cada grano, en % de su duración (si ATAQUE + RELEASE pasan de 100 %, se reparten) |
-| | PANEO AZAR | cada grano sale en un punto estéreo al azar (0 = centro, 100 % = todo el estéreo) |
-| | REVERSA | probabilidad de que un grano suene al revés |
-| SCAN | SCAN | **posición de lectura**: recorre el búfer a mano (o con un LFO / joystick). En STRETCH es el punto dentro del bucle (0–100 %); en LIVE, cuánto atrás (0 % = ahora, 100 % = 9 s) |
-| | VELOCIDAD | (STRETCH) el cabezal avanza solo a esta velocidad; 0 % = solo SCAN lo mueve |
-| | RETARDO | (LIVE) distancia mínima al presente |
-| | CAPTURA | segundos que copia ATRAPAR |
-| TONO | TONO | transposición ±24 semitonos (no cambia la duración) |
-| | TONO AZAR | variación aleatoria de tono por grano |
-| | FILTRO / RESONANCIA | filtro pasa bajos sobre los granos |
-| MEZCLA | FEEDBACK | granos de vuelta al búfer (LIVE) |
-| | MEZCLA | seco / granos |
-| | GANANCIA IN, VOLUMEN | niveles |
-| LFO 1 / 2 / 3 | FORMA | seno, triángulo, rampa sube, rampa baja, cuadrada, azar S&H, azar suave |
-| | VELOCIDAD | 0,01 – 30 Hz |
-| | NIVEL | amplitud de salida (0 – 100 %) |
-| | SIMETRÍA | deforma la onda (en la cuadrada es el ancho de pulso) |
-| SIST. | ENTRADA | micrófono o interfaz USB, archivos `.wav` de `samples/`, o silencio |
-| | JOY IZQ / JOY DER | DIRECTO: al soltar vuelve a 0 · RETENER: se queda donde lo dejaste |
-| | SUAVIZADO | suaviza el movimiento de los joysticks (0 – 500 ms) |
+## Pestañas y parámetros
+
+| pestaña | parámetros |
+|---|---|
+| **GRANO** | TAMAÑO (5 ms – 1 s) · TAMAÑO AZAR (cada grano de ¼× a 4×) · DENSIDAD (granos solapados) · IRREGULAR (0 % = ritmo fijo) · PROB. GRANO (los demás se saltan: texturas con huecos) |
+| **FORMA** | ATAQUE · RELEASE (en % del grano) · CURVA (−100 % = subida rápida y blanda, 0 = coseno, +100 % = lenta y percusiva) · REVERSA |
+| **SCAN** | SCAN (dónde leen los granos: en STRETCH dentro del bucle, en LIVE de 0 = ahora a 100 % = 9 s atrás) · VENTANA (el cabezal da vueltas solo dentro de este trozo del bucle, desde SCAN) · DISPERSIÓN (*spread*) · TRANSITORIOS (probabilidad de que un grano empiece justo en un ataque del audio: la percusión conserva su golpe) · RETARDO (LIVE) |
+| **STRETCH** | MODO (LIVE / STRETCH) · FREEZE · VELOCIDAD · INERCIA (la velocidad cambia como una cinta, hasta 3 s) · CAPTURA |
+| **TONO** | TONO (transposición) · ESCALA · PROB. TONO · RANGO · GLISSANDO (ver abajo) |
+| **TONO 2** | DERIVA · TONO X DIST. · DESAFINACIÓN · TONO LIBRE (al azar, sin escala) |
+| **COLOR** | FILTRO GRANO (probabilidad de que un grano pase por un paso banda propio, con frecuencia al azar) · RESON. GRANO · CRUSH (probabilidad de bits y muestreo bajos) · CRUSH INTENS. · SATURACIÓN |
+| **MEZCLA** | **DRY/WET** · FEEDBACK (LIVE) · CORTE · RESONANCIA (filtro paso bajos general) |
+| **ESTÉREO** | PANEO AZAR · PANEO ALTERNO (izquierda, derecha, izquierda…) · ANCHO (0 = mono, 100 % = original, 200 % = muy ancho) · ROTACIÓN (gira la imagen) · GRAVES MONO (por debajo de esta frecuencia, en mono) |
+| **MOTION** | TRAYECTORIA (péndulo, círculo, ocho, espiral, azar) · VELOCIDAD · PROFUNDIDAD · DELANTE/ATRÁS |
+| **DELAY** | TIEMPO (10 ms – 2 s; al modularlo suena como una cinta) · FEEDBACK · TONO · PING-PONG · NIVEL |
+| **REVERB** | MEZCLA · DECAY (0,3 – 30 s) · AMORTIG. · CONGELAR (la cola queda sostenida y no entra nada nuevo) · MODULACIÓN |
+| **LFO 1 / 2 / 3** | FORMA (seno, triángulo, rampas, cuadrada, azar S&H, azar suave) · VELOCIDAD (0,01 – 30 Hz) · NIVEL · SIMETRÍA · REINICIO (libre, al atrapar, botón L, botón R, al freeze) |
+| **MORPH** | MEMORIA A · MEMORIA B · MORPH A>B |
+| **MEMORIA** | elegir 1–8 · CARGAR · GUARDAR |
+| **ENTRADA** | ENTRADA (micrófono, interfaz USB, archivos `.wav` de `samples/`) · GANANCIA IN · PUERTA · VOLUMEN · GRABAR SALIDA |
+| **SIST.** | JOY IZQ / DER (DIRECTO: al soltar vuelve a 0; RETENER: se queda) · SUAVIZ. JOY · RAMPA BOTONES · PÁGINAS CON |
+
+Los parámetros en gris no hacen nada en el modo actual: por ejemplo, VELOCIDAD en LIVE.
+
+## Tono sin que suene a escala
+
+El tono por escala suena obvio cuando todos los granos saltan a notas claras. Aquí la escala es una
+**capa de fondo**:
+
+- **PROB. TONO**: solo ese porcentaje de granos se transpone; el resto queda en su tono.
+  Con un 10–20 % se oye un brillo armónico, no notas.
+- **ESCALA**: OCTAVAS · QUINTAS · **ARMÓNICOS** (serie armónica 2, 3, 4, 5… suena a resonancia
+  del propio sonido) · SUBARMÓNICOS · PENTATÓNICA · MAYOR · MENOR · DÓRICA · TONOS ENTEROS · PROPIA.
+  La propia se escribe en `granubrick.cfg`, por ejemplo `escala 0 3 7 10`.
+- **RANGO**: hasta dónde llegan los saltos (±1 a ±36 semitonos).
+- **GLISSANDO**: el grano nace en su tono y se desliza hasta el intervalo (+), o al revés (−).
+  El número es el % del grano que dura el deslizamiento. Nunca se oye "llegar" a la nota.
+- **DERIVA**: en vez de elegir un grado al azar en cada grano, todos van al mismo y ese grado cambia
+  muy de vez en cuando a uno vecino. Es un acorde que muta despacio.
+- **TONO X DIST.**: los granos que caen lejos del cabezal (por la DISPERSIÓN) son más probables de
+  transponerse y saltan más lejos. El centro queda limpio y los bordes se transforman.
+- **DESAFINACIÓN**: unos cents al azar en cada grano (coro, cinta).
+
+Para empezar: ESCALA ARMÓNICOS, PROB. TONO 15 %, RANGO ±24, GLISSANDO +60 %, DESAFINACIÓN 8 ct.
 
 ## Modulación
 
-Hay **7 fuentes**: LFO 1, LFO 2, LFO 3, JOY IZQ X, JOY IZQ Y, JOY DER X y JOY DER Y. **Cualquier
-parámetro** puede recibir cualquier combinación de ellas, cada una con su cantidad (de −100 % a +100 %),
-**incluidos los de los propios LFO**. Así un joystick puede cambiar la velocidad, el nivel o la simetría
-de un LFO, y un LFO puede modular a otro.
+Hay **13 fuentes**:
 
-1. Ve al parámetro que quieres modular (por ejemplo SCAN) y pulsa **R2** (o SELECT + A).
-2. Se abre la vista MOD de ese parámetro: una fila por fuente, con su valor en vivo (barra azul) y la
-   cantidad (barra violeta). ↑ ↓ eligen la fuente, ← → cambian la cantidad (SELECT = de 1 en 1) y
-   START la pone a 0.
-3. L1 / R1 pasan al destino anterior o siguiente sin salir. R2 o B vuelven.
+| fuente | rango |
+|---|---|
+| LFO 1, LFO 2, LFO 3 | −1..+1 |
+| JOY IZQ X / Y, JOY DER X / Y | −1..+1 |
+| **BOTÓN L**, **BOTÓN R** | 0 suelto, 1 mientras lo pulsas (momentáneo) |
+| **BOTÓN L HOLD**, **BOTÓN R HOLD** | cada pulsación lo enciende o lo apaga (toggle) |
+| ENVOLVENTE | el volumen de la entrada: 0 en silencio, 1 a tope |
+| AZAR GRANO | un valor al azar nuevo en cada grano |
 
-En la lista, un parámetro modulado lleva `~` junto al nombre, y una marca violeta en su barra muestra
-dónde está ahora mismo. La modulación suma en la escala de la barra: +100 % recorre todo el rango, y el
-resultado se recorta en los extremos. Para que un LFO barra todo el SCAN, pon SCAN al 50 % y la cantidad
-al 50 %.
+Cualquier fuente puede ir a cualquier parámetro, con una cantidad de −100 % a +100 %. Esto incluye
+los parámetros de los LFO (un joystick puede acelerar un LFO), las listas (MODO, FREEZE, ESCALA,
+TRAYECTORIA…) y DRY/WET.
+
+**Momentáneo o hold** se elige en cada ruteo, eligiendo BOTÓN L o BOTÓN L HOLD como fuente. Así un
+mismo botón puede ser momentáneo para una cosa y toggle para otra. RAMPA BOTONES (en SIST.) suaviza
+la subida y la bajada: con 1–2 s, un botón hace un *swell*.
+
+Hay dos formas de editar los ruteos; las dos tocan lo mismo:
+
+1. **INFO (X)**, como en la Blackbox: ponte sobre un parámetro (por ejemplo TONO) y pulsa X. Aparecen
+   3 slots con **FUENTE** y **CANTIDAD**. ← → cambian la fuente o la cantidad, START la quita, y L2/R2
+   pasan al parámetro anterior o siguiente sin salir. Si el parámetro tiene más de 3 fuentes, las
+   demás están en la matriz.
+2. **MATRIZ (SELECT + X)**: la lista de todos los ruteos (fuente > destino, cantidad). ← → ajustan,
+   START quita, y X abre el INFO de ese destino.
+
+En la lista, un parámetro modulado lleva `~` junto al nombre y una marca violeta en su barra que
+muestra dónde está ahora mismo. La modulación suma en la escala de la barra: +100 % recorre todo el
+rango, y el resultado se recorta en los extremos.
 
 Ejemplos:
-- **Escanear el bucle con la mano**: STRETCH, VELOCIDAD 0 %, SCAN 50 %, JOY DER X → SCAN +50 %.
-- **Barrido automático controlado por joystick**: LFO 1 (RAMPA SUBE) → SCAN +50 %, y JOY IZQ Y → LFO 1 VELOCIDAD +40 %.
-- **Granos que respiran**: LFO 2 (SENO, 0,1 Hz) → TAMAÑO +30 % y LFO 3 (AZAR SUAVE) → PANEO AZAR +100 %.
+- **Congelar mientras pulsas**: INFO de FREEZE → slot 1: BOTÓN L, +100 %.
+- **Reverb infinita en toggle**: INFO de CONGELAR (REVERB) → BOTÓN R HOLD, +100 %.
+- **Escanear el bucle con la mano**: STRETCH, VELOCIDAD 0 %, SCAN 50 % → JOY DER X +50 %.
+- **Un joystick controla un LFO**: LFO 1 (RAMPA SUBE) → SCAN +50 %, y JOY IZQ Y → LFO 1 VELOCIDAD +40 %.
+- **Tocar más fuerte = más granos**: ENVOLVENTE → DENSIDAD +40 %.
+- **Granos todos distintos**: AZAR GRANO → TAMAÑO +25 % y → FILTRO GRANO…
+- **Swell de efectos**: RAMPA BOTONES 1500 ms; BOTÓN L → DRY/WET +60 % y → REVERB MEZCLA +50 %.
+
+## MOTION y ESTÉREO
+
+- **ESTÉREO** trabaja como un *imager* (inspirado en el S1 de Waves): ANCHO separa medio y lados,
+  ROTACIÓN gira la imagen y GRAVES MONO deja los graves en el centro.
+- **MOTION** mueve el sonido por una trayectoria (inspirado en el Brauer Motion):
+  - **PROFUNDIDAD**: cuánto se mueve de izquierda a derecha.
+  - **DELANTE/ATRÁS**: cuánto se nota la distancia. Detrás, el sonido se oscurece y baja de nivel;
+    al lado, un oído lo oye una fracción de milisegundo antes (efecto Haas).
+  - **CÍRCULO** y **OCHO** usan las dos dimensiones; **PÉNDULO** solo izquierda y derecha.
+  - Todo es modulable: por ejemplo, un joystick en PROFUNDIDAD.
+
+## Memorias y morph
+
+- **MEMORIA**: elige 1–8; **CARGAR** con →; **GUARDAR** con → dos veces seguidas (para no pisar una
+  por error). Guarda los parámetros y la modulación en `memorias/N.cfg`, no la configuración de SIST.
+- **MORPH**: elige MEMORIA A y MEMORIA B (ya guardadas) y mueve **MORPH A>B**. Todos los parámetros
+  pasan de A a B; las listas cambian a mitad de camino. Rutea un joystick a MORPH A>B para pasar de
+  un sonido a otro con la mano.
+
+## Grabar la salida
+
+SELECT + Y (o ENTRADA → GRABAR SALIDA) graba lo que suena en `grabaciones/granubrick-FECHA-HORA.wav`
+(48 kHz, 16 bits, estéreo). En la cabecera parpadea `OUT` mientras graba.
+
+## PUERTA
+
+ENTRADA → PUERTA: por debajo de ese nivel no se graba en el búfer de LIVE, así no se llena de
+silencio entre frase y frase. En OFF graba siempre.
 
 ## Entrada de audio en la Brick
 
@@ -145,7 +214,7 @@ joy_a 1
 ...
 ```
 
-Los nombres que acepta son `up down left right l1 r1 a b x y select start menu r2 l3 r3`.
+Los nombres que acepta son `up down left right l1 r1 l2 r2 a b x y select start menu l3 r3`.
 Si los joysticks se mueven al revés o cambiados, también se pueden reasignar sus ejes:
 `axis_lx 0`, `axis_ly 1`, `axis_rx 2`, `axis_ry 3` (son los valores por defecto).
 
@@ -161,12 +230,13 @@ Prueba offline del motor, sin hardware: procesa un WAV como si fuera la entrada 
 ```sh
 build/render entrada.wav salida.wav 20 grab@6 grab=6 speed=25 size=150 dens=6
 build/render entrada.wav salida.wav 14 grab@6 speed=0 scan=50 mod=lfo1:scan:50 lfo1_shape=2 joy=3:0.5
+build/render entrada.wav salida.wav 8 pitch_prob=15 scale=2 gliss=60 rev_mix=40 mod=btnl:freeze:100 btnl_on@3 btnl_off@5
 ```
 
 `build/render` sin argumentos explica la sintaxis.
 
 ## Archivos
 
-- `src/engine.c`: el motor (granos, búferes, filtro). No depende de nada.
+- `src/engine.c`: el motor (granos, búferes, tono, efectos, LFO, modulación). No depende de nada.
 - `src/main.c`: audio en vivo, pantalla y botones (SDL2).
 - `src/font.h`: fuente de mapa de bits, generada desde DejaVu Sans Mono con `tools/gen_font.py`.

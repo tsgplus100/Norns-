@@ -5,14 +5,16 @@
  *
  * controles (mando):
  *   cruceta arriba/abajo   elegir parámetro       izquierda/derecha  cambiar valor (mantener = repetir)
- *   L1 / R1                página anterior / siguiente
- *   A  FREEZE   B  ATRAPAR (los últimos CAPTURA s -> STRETCH)   X  LIVE <-> STRETCH   Y  GRABAR bucle
- *   SELECT mantenido       ajuste fino            START  valor por defecto
- *   R2 o SELECT + A        MOD: qué fuentes (3 LFO, 2 joysticks) modulan el parámetro elegido
+ *   L2 / R2                página anterior / siguiente (o SELECT + arriba/abajo)
+ *   L1 / R1                botones de modulación (fuentes BOTÓN L / R, momentáneas o HOLD)
+ *   A  FREEZE   B  ATRAPAR (los últimos CAPTURA s -> STRETCH)   X  INFO (3 slots de modulación)
+ *   Y  GRABAR bucle        SELECT + X  matriz de modulación   SELECT + A  LIVE <-> STRETCH
+ *   SELECT + Y  grabar la salida a WAV      SELECT mantenido  ajuste fino     START  valor por defecto
  *   joysticks              fuentes de modulación; L3 / R3 los recentran (en modo RETENER)
  *   SELECT + START o MENU  salir (guarda los ajustes en granubrick.cfg)
- * teclado (para probar en el ordenador): flechas, Q/W páginas, Z=A X=B C=X V=Y, M=MOD, mayúsculas=fino,
- *   Retroceso=defecto, Esc=salir; joystick izquierdo con I J K L. */
+ * en SIST. > PÁGINAS CON se puede cambiar: páginas con L1/R1 y botones de modulación en L2/R2.
+ * teclado (para probar en el ordenador): flechas, Q/W = L2/R2, A/S = L1/R1, Z X C V = A B X Y,
+ *   mayúsculas = SELECT, Retroceso = START, M = matriz, Esc = salir; joystick izquierdo con I J K L. */
 #include <SDL.h>
 #include <dirent.h>
 #include <math.h>
@@ -21,6 +23,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
+#include <time.h>
 
 #include "engine.h"
 #include "font.h"
@@ -107,6 +111,12 @@ static void fill_input(float *in, int n) {
   memset(in, 0, sizeof(float) * 2 * n);
 }
 
+/* grabación de la salida: el audio deja las muestras aquí y la interfaz las escribe en el WAV */
+#define OREC_LEN (GB_SR * 2)
+static float g_orec[OREC_LEN * 2];
+static atomic_uint g_orec_w, g_orec_r;
+static atomic_int g_orec_on;
+
 static void play_cb(void *u, Uint8 *stream, int bytes) {
   (void)u;
   static float in[2 * 1024];
@@ -116,6 +126,15 @@ static void play_cb(void *u, Uint8 *stream, int bytes) {
     int c = n > 1024 ? 1024 : n;
     fill_input(in, c);
     gb_process(&E, in, out, c);
+    if (atomic_load_explicit(&g_orec_on, memory_order_relaxed)) {
+      unsigned w = atomic_load_explicit(&g_orec_w, memory_order_relaxed);
+      unsigned r = atomic_load_explicit(&g_orec_r, memory_order_acquire);
+      for (int i = 0; i < c && w - r < OREC_LEN; i++, w++) {
+        g_orec[2 * (w % OREC_LEN)] = out[2 * i];
+        g_orec[2 * (w % OREC_LEN) + 1] = out[2 * i + 1];
+      }
+      atomic_store_explicit(&g_orec_w, w, memory_order_release);
+    }
     out += 2 * c;
     n -= c;
   }
@@ -232,66 +251,237 @@ static void set_source(int idx) {
 static char g_saved_src[96];
 
 /* botones crudos de joystick, para firmwares sin mapeo de mando: joy_a 1, joy_up 13, ... */
-static const char *JOYKEYS[] = {"up", "down", "left", "right", "l1", "r1", "a", "b", "x", "y",
-                                "select", "start", "menu", "r2", "l3", "r3"};
+static const char *JOYKEYS[] = {"up", "down", "left", "right", "l1", "r1", "l2", "r2", "a", "b", "x", "y",
+                                "select", "start", "menu", "l3", "r3"};
 #define NJOY ((int)(sizeof JOYKEYS / sizeof JOYKEYS[0]))
-static int g_joymap[NJOY] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+static int g_joymap[NJOY] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 /* ejes crudos de los joysticks (si el firmware no tiene mapeo): axis_lx 0 ... */
 static const char *AXISKEYS[4] = {"lx", "ly", "rx", "ry"};
 static int g_axismap[4] = {0, 1, 2, 3};
 
-static void load_cfg(void) {
-  FILE *f = fopen(CFG_FILE, "r");
-  if (!f) return;
+/* escala propia: "escala 0 3 7 10" */
+static void parse_scale(const char *v) {
+  float t[12];
+  int n = 0;
+  const char *p = v;
+  while (*p && n < 12) {
+    char *end;
+    float x = strtof(p, &end);
+    if (end == p) break;
+    if (x >= 0.f && x < 12.f) t[n++] = x;
+    p = end;
+  }
+  if (n) { memcpy(E.custom_scale, t, sizeof(float) * n); E.custom_n = n; }
+}
+
+/* lee un archivo de ajustes. sys = 1 también lee lo del sistema (no las memorias) */
+static int read_settings(const char *path, float *p, float (*mod)[P_COUNT], int sys) {
+  FILE *f = fopen(path, "r");
+  if (!f) return -1;
   char line[256];
   while (fgets(line, sizeof line, f)) {
     char k[32], v[96];
     if (sscanf(line, "%31s %95[^\n]", k, v) != 2) continue;
-    if (!strcmp(k, "source")) { snprintf(g_saved_src, sizeof g_saved_src, "%s", v); continue; }
     if (!strcmp(k, "mod")) {
       char sk[16], pk[32];
       float amt;
-      if (sscanf(v, "%15s %31s %f", sk, pk, &amt) == 3) {
+      if (mod && sscanf(v, "%15s %31s %f", sk, pk, &amt) == 3) {
         int s = gb_src_by_key(sk), id = gb_param_by_key(pk);
-        if (s >= 0 && id >= 0 && !(GB_PARAMS[id].flags & F_NOMOD))
-          E.mod[s][id] = amt < -1 ? -1 : amt > 1 ? 1 : amt;
+        if (s >= 0 && id >= 0 && !(GB_PARAMS[id].flags & F_NOMOD)) mod[s][id] = amt < -1 ? -1 : amt > 1 ? 1 : amt;
       }
       continue;
     }
-    if (!strncmp(k, "joy_", 4)) {
-      for (int j = 0; j < NJOY; j++)
-        if (!strcmp(k + 4, JOYKEYS[j])) g_joymap[j] = atoi(v);
-      continue;
-    }
-    if (!strncmp(k, "axis_", 5)) {
-      for (int j = 0; j < 4; j++)
-        if (!strcmp(k + 5, AXISKEYS[j])) g_axismap[j] = atoi(v);
-      continue;
+    if (sys) {
+      if (!strcmp(k, "source")) { snprintf(g_saved_src, sizeof g_saved_src, "%s", v); continue; }
+      if (!strcmp(k, "escala")) { parse_scale(v); continue; }
+      if (!strncmp(k, "joy_", 4)) {
+        for (int j = 0; j < NJOY; j++)
+          if (!strcmp(k + 4, JOYKEYS[j])) g_joymap[j] = atoi(v);
+        continue;
+      }
+      if (!strncmp(k, "axis_", 5)) {
+        for (int j = 0; j < 4; j++)
+          if (!strcmp(k + 5, AXISKEYS[j])) g_axismap[j] = atoi(v);
+        continue;
+      }
     }
     int id = gb_param_by_key(k);
-    if (id >= 0) {
+    if (id >= 0 && (sys || !(GB_PARAMS[id].flags & F_SYS))) {
       float x = (float)atof(v);
       if (x < GB_PARAMS[id].min) x = GB_PARAMS[id].min;
       if (x > GB_PARAMS[id].max) x = GB_PARAMS[id].max;
-      E.p[id] = x;
+      p[id] = x;
     }
   }
   fclose(f);
+  return 0;
 }
+
+static void write_settings(FILE *f, int sys) {
+  for (int i = 0; i < P_COUNT; i++)
+    if (sys || !(GB_PARAMS[i].flags & F_SYS)) fprintf(f, "%s %g\n", GB_PARAMS[i].key, E.p[i]);
+  for (int s = 0; s < GB_NSRC; s++)
+    for (int i = 0; i < P_COUNT; i++)
+      if (E.mod[s][i] != 0.f) fprintf(f, "mod %s %s %g\n", GB_SRC_KEYS[s], GB_PARAMS[i].key, E.mod[s][i]);
+}
+
+static void load_cfg(void) { read_settings(CFG_FILE, E.p, E.mod, 1); }
 
 static void save_cfg(void) {
   FILE *f = fopen(CFG_FILE, "w");
   if (!f) return;
-  for (int i = 0; i < P_COUNT; i++) fprintf(f, "%s %g\n", GB_PARAMS[i].key, E.p[i]);
-  for (int s = 0; s < GB_NSRC; s++)
-    for (int i = 0; i < P_COUNT; i++)
-      if (E.mod[s][i] != 0.f) fprintf(f, "mod %s %s %g\n", GB_SRC_KEYS[s], GB_PARAMS[i].key, E.mod[s][i]);
+  write_settings(f, 1);
   if (g_cur_src >= 0) fprintf(f, "source %s\n", g_src[g_cur_src].name);
+  fprintf(f, "escala");
+  for (int i = 0; i < E.custom_n; i++) fprintf(f, " %g", E.custom_scale[i]);
+  fprintf(f, "\n");
   for (int j = 0; j < NJOY; j++)
     if (g_joymap[j] >= 0) fprintf(f, "joy_%s %d\n", JOYKEYS[j], g_joymap[j]);
   for (int j = 0; j < 4; j++)
     if (g_axismap[j] != j) fprintf(f, "axis_%s %d\n", AXISKEYS[j], g_axismap[j]);
   fclose(f);
+}
+
+/* ------------------------------------------------------------------ memorias */
+#define MEM_DIR "memorias"
+static int g_mem_slot = 1;
+static Uint32 g_save_armed; /* GUARDAR pide confirmación: hay que pulsar dos veces */
+
+static void mem_path(int n, char *buf, int len) { snprintf(buf, len, MEM_DIR "/%d.cfg", n); }
+static int mem_exists(int n) {
+  char p[64];
+  mem_path(n, p, sizeof p);
+  FILE *f = fopen(p, "r");
+  if (f) fclose(f);
+  return f != NULL;
+}
+
+static void lock(void);
+static void unlock(void);
+static void toast(const char *msg);
+
+static void mem_save(int n) {
+  char p[64], b[64];
+  mkdir(MEM_DIR, 0755);
+  mem_path(n, p, sizeof p);
+  FILE *f = fopen(p, "w");
+  if (!f) { toast("no se pudo guardar"); return; }
+  lock();
+  write_settings(f, 0);
+  unlock();
+  fclose(f);
+  snprintf(b, sizeof b, "GUARDADA en memoria %d", n);
+  toast(b);
+}
+
+static void mem_load(int n) {
+  char p[64], b[64];
+  static float np[P_COUNT], nm[GB_NSRC][P_COUNT];
+  mem_path(n, p, sizeof p);
+  memcpy(np, E.p, sizeof np);
+  memset(nm, 0, sizeof nm);
+  if (read_settings(p, np, nm, 0)) { snprintf(b, sizeof b, "memoria %d vacía", n); toast(b); return; }
+  lock();
+  memcpy(E.p, np, sizeof np);
+  memcpy(E.mod, nm, sizeof nm);
+  unlock();
+  snprintf(b, sizeof b, "MEMORIA %d cargada", n);
+  toast(b);
+}
+
+/* morph: interpola entre dos memorias según MORPH A>B (que se puede modular) */
+static float g_morph_a[P_COUNT], g_morph_b[P_COUNT];
+static int g_morph_ab = -1;
+static float g_morph_last = -1.f;
+
+static void morph_update(void) {
+  int a = (int)E.p[P_MORPH_A], b = (int)E.p[P_MORPH_B];
+  if (!a || !b) { g_morph_ab = -1; return; }
+  if (a * 16 + b != g_morph_ab) {
+    char p[64];
+    memcpy(g_morph_a, E.p, sizeof g_morph_a);
+    memcpy(g_morph_b, E.p, sizeof g_morph_b);
+    mem_path(a, p, sizeof p);
+    int ea = read_settings(p, g_morph_a, NULL, 0);
+    mem_path(b, p, sizeof p);
+    int eb = read_settings(p, g_morph_b, NULL, 0);
+    if (ea || eb) { toast("MORPH: guarda antes esas memorias"); E.p[P_MORPH_A] = E.p[P_MORPH_B] = 0; return; }
+    g_morph_ab = a * 16 + b;
+    g_morph_last = -1.f;
+  }
+  float t = E.m[P_MORPH] / 100.f;
+  if (fabsf(t - g_morph_last) < 0.002f) return;
+  g_morph_last = t;
+  lock();
+  for (int i = 0; i < P_COUNT; i++) {
+    const GbParamInfo *pi = &GB_PARAMS[i];
+    if (pi->flags & F_SYS) continue;
+    if (pi->curve == CURVE_ENUM) E.p[i] = t < 0.5f ? g_morph_a[i] : g_morph_b[i];
+    else if (pi->curve == CURVE_EXP) E.p[i] = g_morph_a[i] * powf(g_morph_b[i] / g_morph_a[i], t);
+    else E.p[i] = g_morph_a[i] + (g_morph_b[i] - g_morph_a[i]) * t;
+  }
+  unlock();
+}
+
+/* ------------------------------------------------------------------ grabar la salida */
+static FILE *g_orec_f;
+static unsigned g_orec_frames;
+static char g_orec_name[96];
+
+static void put32(FILE *f, unsigned v) { fputc(v & 255, f); fputc((v >> 8) & 255, f); fputc((v >> 16) & 255, f); fputc(v >> 24, f); }
+static void put16(FILE *f, unsigned v) { fputc(v & 255, f); fputc((v >> 8) & 255, f); }
+static void wav_header(FILE *f, unsigned frames) {
+  fseek(f, 0, SEEK_SET);
+  fwrite("RIFF", 1, 4, f); put32(f, 36 + frames * 4); fwrite("WAVEfmt ", 1, 8, f);
+  put32(f, 16); put16(f, 1); put16(f, 2); put32(f, GB_SR); put32(f, GB_SR * 4); put16(f, 4); put16(f, 16);
+  fwrite("data", 1, 4, f); put32(f, frames * 4);
+}
+
+static void orec_drain(void) {
+  if (!g_orec_f) return;
+  unsigned w = atomic_load_explicit(&g_orec_w, memory_order_acquire);
+  unsigned r = atomic_load_explicit(&g_orec_r, memory_order_relaxed);
+  static short buf[4096 * 2];
+  while (r != w) {
+    int n = 0;
+    while (r != w && n < 4096) {
+      for (int c = 0; c < 2; c++) {
+        float v = g_orec[2 * (r % OREC_LEN) + c];
+        buf[2 * n + c] = (short)lrintf((v < -1 ? -1 : v > 1 ? 1 : v) * 32767.f);
+      }
+      r++, n++;
+    }
+    fwrite(buf, 4, n, g_orec_f);
+    g_orec_frames += n;
+  }
+  atomic_store_explicit(&g_orec_r, r, memory_order_release);
+}
+
+static void orec_toggle(void) {
+  char b[128];
+  if (!g_orec_f) {
+    mkdir("grabaciones", 0755);
+    time_t t = time(NULL);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    snprintf(g_orec_name, sizeof g_orec_name, "grabaciones/granubrick-%04d%02d%02d-%02d%02d%02d.wav", tm.tm_year + 1900,
+             tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    g_orec_f = fopen(g_orec_name, "wb");
+    if (!g_orec_f) { toast("no se pudo crear el WAV"); return; }
+    wav_header(g_orec_f, 0);
+    g_orec_frames = 0;
+    atomic_store(&g_orec_r, atomic_load(&g_orec_w));
+    atomic_store(&g_orec_on, 1);
+    toast("GRABANDO la salida");
+  } else {
+    atomic_store(&g_orec_on, 0);
+    orec_drain();
+    wav_header(g_orec_f, g_orec_frames);
+    fclose(g_orec_f);
+    g_orec_f = NULL;
+    snprintf(b, sizeof b, "guardado: %s", g_orec_name + 12);
+    toast(b);
+  }
 }
 
 /* ------------------------------------------------------------------ dibujo */
@@ -376,23 +566,46 @@ static void bibar(int x, int y, int w, int h, float v, Col c) {
   fill(cx, y - 1, 1, h + 2, C_DIM, 255);
 }
 
-/* ------------------------------------------------------------------ interfaz */
+/* ------------------------------------------------------------------ páginas */
 #define ROW_SOURCE (-1)
-typedef struct { const char *name; int rows[4]; int n; } Page;
+#define ROW_RECOUT (-2)
+#define ROW_SLOT (-3)
+#define ROW_LOAD (-4)
+#define ROW_SAVE (-5)
+#define NROWS 5
+typedef struct { const char *name; int rows[NROWS]; int n; } Page;
 static const Page PAGES[] = {
-  {"GRANO", {P_SIZE, P_DENS, P_JITTER, P_SPRAY}, 4},
-  {"FORMA", {P_ATTACK, P_RELEASE, P_PAN, P_REV}, 4},
-  {"SCAN", {P_SCAN, P_SPEED, P_DELAY, P_GRAB}, 4},
-  {"TONO", {P_PITCH, P_PRND, P_CUTOFF, P_RESO}, 4},
-  {"MEZCLA", {P_FEEDBACK, P_MIX, P_INGAIN, P_VOL}, 4},
-  {"LFO 1", {P_L1_SHAPE, P_L1_RATE, P_L1_LEVEL, P_L1_SYM}, 4},
-  {"LFO 2", {P_L2_SHAPE, P_L2_RATE, P_L2_LEVEL, P_L2_SYM}, 4},
-  {"LFO 3", {P_L3_SHAPE, P_L3_RATE, P_L3_LEVEL, P_L3_SYM}, 4},
-  {"SIST.", {ROW_SOURCE, P_JOYL_MODE, P_JOYR_MODE, P_JOY_SMOOTH}, 4},
+  {"GRANO", {P_SIZE, P_SIZE_RND, P_DENS, P_JITTER, P_GRAIN_PROB}, 5},
+  {"FORMA", {P_ATTACK, P_RELEASE, P_CURVE, P_REV}, 4},
+  {"SCAN", {P_SCAN, P_WINDOW, P_SPRAY, P_ONSET, P_DELAY}, 5},
+  {"STRETCH", {P_MODE, P_FREEZE, P_SPEED, P_INERTIA, P_GRAB}, 5},
+  {"TONO", {P_PITCH, P_SCALE, P_PITCH_PROB, P_RANGE, P_GLISS}, 5},
+  {"TONO 2", {P_DRIFT, P_PITCH_DIST, P_DETUNE, P_PRND}, 4},
+  {"COLOR", {P_GFILT, P_GFILT_RES, P_CRUSH, P_CRUSH_AMT, P_DRIVE}, 5},
+  {"MEZCLA", {P_MIX, P_FEEDBACK, P_CUTOFF, P_RESO}, 4},
+  {"ESTÉREO", {P_PAN, P_PAN_ALT, P_WIDTH, P_ROTATE, P_BASS_MONO}, 5},
+  {"MOTION", {P_MOT_PATH, P_MOT_RATE, P_MOT_DEPTH, P_MOT_SPACE}, 4},
+  {"DELAY", {P_DLY_TIME, P_DLY_FB, P_DLY_TONE, P_DLY_PP, P_DLY_MIX}, 5},
+  {"REVERB", {P_REV_MIX, P_REV_DECAY, P_REV_DAMP, P_REV_FREEZE, P_REV_MOD}, 5},
+  {"LFO 1", {P_L1_SHAPE, P_L1_RATE, P_L1_LEVEL, P_L1_SYM, P_L1_RETRIG}, 5},
+  {"LFO 2", {P_L2_SHAPE, P_L2_RATE, P_L2_LEVEL, P_L2_SYM, P_L2_RETRIG}, 5},
+  {"LFO 3", {P_L3_SHAPE, P_L3_RATE, P_L3_LEVEL, P_L3_SYM, P_L3_RETRIG}, 5},
+  {"MORPH", {P_MORPH_A, P_MORPH_B, P_MORPH}, 3},
+  {"MEMORIA", {ROW_SLOT, ROW_LOAD, ROW_SAVE}, 3},
+  {"ENTRADA", {ROW_SOURCE, P_INGAIN, P_GATE, P_VOL, ROW_RECOUT}, 5},
+  {"SIST.", {P_JOYL_MODE, P_JOYR_MODE, P_JOY_SMOOTH, P_BTN_RAMP, P_PAGE_BTNS}, 5},
 };
 #define NPAGES ((int)(sizeof PAGES / sizeof PAGES[0]))
+#define PG_LFO1 12
 static int g_page, g_row;
-static int g_modview, g_mod_dest, g_mod_row; /* vista MOD: destino y fuente elegidos */
+
+enum { V_LIST, V_SLOTS, V_MATRIX };
+static int g_view;
+/* INFO: 3 slots de modulación del parámetro elegido */
+static int g_slot_dest, g_slot_src[3], g_slot_row, g_slot_extra;
+/* matriz */
+static int g_mx_row, g_mx_top;
+
 static char g_toast[96];
 static Uint32 g_toast_until;
 
@@ -404,65 +617,182 @@ static void toast(const char *msg) {
 static float g_cols[W];
 static GbGrainView g_gv[GB_MAX_GRAINS];
 
+static int dimmed(int id, int mode) {
+  return ((id == P_DELAY || id == P_FEEDBACK) && mode == GB_MODE_STRETCH) ||
+         ((id == P_SPEED || id == P_WINDOW || id == P_INERTIA) && mode == GB_MODE_LIVE);
+}
+
 /* fila de parámetro normal */
 static void draw_param_row(int y, int id, int sel, int mode) {
   char val[96];
   const char *nm;
   float nv = 0, mv = -1;
-  int dim = 0, modded = 0;
-  if (sel) fill(4, y - 2, W - 8, 28, C_PANEL, 255);
-  if (id == ROW_SOURCE) {
+  int dim = 0, modded = 0, bar = 1, bip = 0;
+  if (sel) fill(4, y - 2, W - 8, 26, C_PANEL, 255);
+  switch (id) {
+  case ROW_SOURCE:
     nm = "ENTRADA";
     snprintf(val, sizeof val, "%s", g_cur_src >= 0 ? g_src[g_cur_src].name : "-");
     if ((int)strlen(val) > 36) strcpy(val + 33, "...");
     nv = g_nsrc > 1 ? (float)g_cur_src / (g_nsrc - 1) : 0;
-  } else {
+    break;
+  case ROW_RECOUT:
+    nm = "GRABAR SALIDA";
+    if (g_orec_f) snprintf(val, sizeof val, "REC %u:%02u", g_orec_frames / GB_SR / 60, g_orec_frames / GB_SR % 60);
+    else snprintf(val, sizeof val, "OFF  (> graba)");
+    bar = 0;
+    break;
+  case ROW_SLOT:
+    nm = "MEMORIA";
+    snprintf(val, sizeof val, "%d  %s", g_mem_slot, mem_exists(g_mem_slot) ? "(guardada)" : "(vacía)");
+    nv = (g_mem_slot - 1) / 7.f;
+    break;
+  case ROW_LOAD:
+    nm = "CARGAR";
+    snprintf(val, sizeof val, "> carga la %d", g_mem_slot);
+    bar = 0;
+    break;
+  case ROW_SAVE:
+    nm = "GUARDAR";
+    if (g_save_armed && !SDL_TICKS_PASSED(SDL_GetTicks(), g_save_armed)) snprintf(val, sizeof val, "> otra vez: confirma");
+    else snprintf(val, sizeof val, "> guarda en la %d", g_mem_slot);
+    bar = 0;
+    break;
+  default:
     nm = GB_PARAMS[id].name;
     gb_format(&E, id, val, sizeof val);
-    nv = GB_PARAMS[id].curve == CURVE_ENUM ? 0 : gb_norm(id, E.p[id]);
-    dim = (id == P_DELAY && mode == GB_MODE_STRETCH) || (id == P_SPEED && mode == GB_MODE_LIVE) ||
-          (id == P_FEEDBACK && mode == GB_MODE_STRETCH);
+    dim = dimmed(id, mode);
     modded = gb_is_modulated(&E, id);
-    if (modded) mv = gb_norm(id, E.m[id]);
+    if (GB_PARAMS[id].curve == CURVE_ENUM) {
+      bar = 0;
+      if (modded && E.m[id] != E.p[id]) {
+        char now[48];
+        gb_format_value(id, E.m[id], now, sizeof now);
+        snprintf(val + strlen(val), sizeof val - strlen(val), " > %s", now);
+      }
+    } else {
+      nv = gb_norm(id, E.p[id]);
+      if (modded) mv = gb_norm(id, E.m[id]);
+      bip = !strcmp(GB_PARAMS[id].unit, "bi") || !strcmp(GB_PARAMS[id].unit, "deg") || id == P_PITCH;
+    }
   }
   Col tc = dim ? C_DIM : (sel ? C_SEL : C_TXT);
   if (sel) text(8, y, ">", C_SEL);
   int nw = text(20, y, nm, tc);
   if (modded) text(24 + nw, y, "~", C_MOD);
-  text_r(W - 12, y, val, tc);
-  if (id != ROW_SOURCE && GB_PARAMS[id].curve == CURVE_ENUM) return;
+  text_r(W - 12, y, val, modded && !bar ? C_MOD : tc);
+  if (!bar) return;
   int bw = W - 32;
-  if (id == P_PITCH || id == P_SPEED) {
-    bibar(20, y + 18, bw, 4, nv * 2.f - 1.f, dim ? C_DIM : (sel ? C_SEL : C_WAVE));
-  } else {
+  Col bc = dim ? C_DIM : (sel ? C_SEL : C_WAVE);
+  if (bip) bibar(20, y + 18, bw, 4, nv * 2.f - 1.f, bc);
+  else {
     fill(20, y + 18, bw, 4, C_BG, 255);
-    fill(20, y + 18, (int)(nv * bw), 4, dim ? C_DIM : (sel ? C_SEL : C_WAVE), 255);
+    fill(20, y + 18, (int)(nv * bw), 4, bc, 255);
   }
   if (mv >= 0) fill(20 + (int)(mv * bw) - 1, y + 15, 3, 10, C_MOD, 255); /* valor modulado ahora */
 }
 
-static void draw_modview(int ty, const float *srcv) {
+static void slots_open(int id) {
+  if (id < 0 || (GB_PARAMS[id].flags & F_NOMOD)) { toast("este parámetro no se modula"); return; }
+  g_slot_dest = id;
+  int n = 0;
+  g_slot_extra = 0;
+  for (int i = 0; i < 3; i++) g_slot_src[i] = -1;
+  for (int s = 0; s < GB_NSRC; s++)
+    if (E.mod[s][id] != 0.f) {
+      if (n < 3) g_slot_src[n++] = s;
+      else g_slot_extra++;
+    }
+  g_slot_row = 0;
+  g_view = V_SLOTS;
+}
+
+static void title_bar(int ty, const char *left, const char *right) {
+  fill(8, ty, W - 16, 18, C_MOD, 255);
+  text(12, ty + 1, left, C_BG);
+  if (right) text_r(W - 12, ty + 1, right, C_BG);
+}
+
+static void draw_slots(int ty, const float *srcv) {
   char b[128], v0[32], v1[32];
-  int id = g_mod_dest;
+  int id = g_slot_dest;
   gb_format_value(id, E.p[id], v0, sizeof v0);
   gb_format_value(id, E.m[id], v1, sizeof v1);
-  fill(8, ty, W - 16, 18, C_MOD, 255);
-  snprintf(b, sizeof b, "MOD > %s", GB_PARAMS[id].name);
-  text(12, ty + 1, b, C_BG);
-  snprintf(b, sizeof b, "%s > %s", v0, v1);
-  text_r(W - 12, ty + 1, b, C_BG);
-  for (int s = 0; s < GB_NSRC; s++) {
-    int y = ty + 24 + s * 18, sel = s == g_mod_row;
-    if (sel) fill(4, y - 1, W - 8, 18, C_PANEL, 255);
-    float amt = E.mod[s][id];
-    Col tc = sel ? C_SEL : (amt != 0.f ? C_TXT : C_DIM);
-    if (sel) text(8, y, ">", C_SEL);
-    text(20, y, GB_SRC_NAMES[s], tc);
-    bibar(116, y + 6, 60, 4, srcv[s], C_FRZ); /* la fuente, en vivo */
-    bibar(190, y + 6, 220, 4, amt, amt != 0.f ? C_MOD : C_DIM);
-    snprintf(b, sizeof b, "%+.0f %%", amt * 100.f);
-    text_r(W - 12, y, b, tc);
+  snprintf(b, sizeof b, "INFO > %s", GB_PARAMS[id].name);
+  char r[80];
+  snprintf(r, sizeof r, "%s > %s", v0, v1);
+  title_bar(ty, b, r);
+  for (int i = 0; i < 3; i++) {
+    int s = g_slot_src[i];
+    for (int k = 0; k < 2; k++) {
+      int row = 2 * i + k, y = ty + 24 + row * 22, sel = row == g_slot_row;
+      if (sel) fill(4, y - 2, W - 8, 21, C_PANEL, 255);
+      Col tc = sel ? C_SEL : (s >= 0 ? C_TXT : C_DIM);
+      if (sel) text(8, y, ">", C_SEL);
+      if (k == 0) {
+        snprintf(b, sizeof b, "SLOT %d", i + 1);
+        text(20, y, b, tc);
+        text(100, y, "FUENTE", C_DIM);
+        text_r(W - 12, y, s >= 0 ? GB_SRC_NAMES[s] : "-", tc);
+        if (s >= 0) bibar(260, y + 6, 80, 4, srcv[s], C_FRZ); /* la fuente, en vivo */
+      } else {
+        text(100, y, "CANTIDAD", C_DIM);
+        float amt = s >= 0 ? E.mod[s][id] : 0.f;
+        bibar(200, y + 6, 220, 4, amt, amt != 0.f ? C_MOD : C_DIM);
+        snprintf(b, sizeof b, "%+.0f %%", amt * 100.f);
+        text_r(W - 12, y, b, tc);
+      }
+    }
   }
+  if (g_slot_extra) {
+    snprintf(b, sizeof b, "+%d más en la matriz (SELECT + X)", g_slot_extra);
+    text(20, ty + 24 + 6 * 22, b, C_DIM);
+  }
+}
+
+/* lista de ruteos activos, en el orden de las páginas */
+static int mx_list(int *src, int *dst, int max) {
+  int n = 0;
+  for (int p = 0; p < NPAGES; p++)
+    for (int r = 0; r < PAGES[p].n; r++) {
+      int d = PAGES[p].rows[r];
+      if (d < 0) continue;
+      for (int s = 0; s < GB_NSRC && n < max; s++)
+        if (E.mod[s][d] != 0.f) { src[n] = s; dst[n] = d; n++; }
+    }
+  return n;
+}
+
+#define MX_VIS 7
+static void draw_matrix(int ty, const float *srcv) {
+  int src[256], dst[256], n = mx_list(src, dst, 256);
+  char b[96];
+  snprintf(b, sizeof b, "MATRIZ · %d ruteo%s", n, n == 1 ? "" : "s");
+  title_bar(ty, b, NULL);
+  if (!n) {
+    text(20, ty + 30, "Sin modulaciones.", C_DIM);
+    text(20, ty + 50, "Ve a un parámetro y pulsa X (INFO).", C_DIM);
+    return;
+  }
+  if (g_mx_row >= n) g_mx_row = n - 1;
+  if (g_mx_row < g_mx_top) g_mx_top = g_mx_row;
+  if (g_mx_row >= g_mx_top + MX_VIS) g_mx_top = g_mx_row - MX_VIS + 1;
+  for (int i = g_mx_top; i < n && i < g_mx_top + MX_VIS; i++) {
+    int y = ty + 24 + (i - g_mx_top) * 20, sel = i == g_mx_row;
+    if (sel) fill(4, y - 2, W - 8, 19, C_PANEL, 255);
+    Col tc = sel ? C_SEL : C_TXT;
+    if (sel) text(8, y, ">", C_SEL);
+    text(20, y, GB_SRC_NAMES[src[i]], tc);
+    text(132, y, ">", C_DIM);
+    text(148, y, GB_PARAMS[dst[i]].name, tc);
+    bibar(276, y + 6, 40, 4, srcv[src[i]], C_FRZ);
+    float amt = E.mod[src[i]][dst[i]];
+    bibar(324, y + 6, 120, 4, amt, C_MOD);
+    snprintf(b, sizeof b, "%+.0f%%", amt * 100.f);
+    text_r(W - 8, y, b, tc);
+  }
+  if (g_mx_top > 0) text_r(W - 8, ty + 1, "^", C_BG);
+  if (g_mx_top + MX_VIS < n) text_r(W - 8, ty + 24 + MX_VIS * 20 - 4, "v", C_DIM);
 }
 
 static void draw(void) {
@@ -482,34 +812,38 @@ static void draw(void) {
 
   /* cabecera */
   text(8, 2, "GRANUBRICK", C_TXT);
-  int bx = 104;
+  int bx = 96;
   badge(&bx, 2, mode == GB_MODE_LIVE ? "LIVE" : "STRETCH", mode == GB_MODE_LIVE ? C_LIVE : C_STR);
   if (frz) badge(&bx, 2, "FREEZE", C_FRZ);
+  int blink = (SDL_GetTicks() / 400) % 2 == 0;
   if (rec) {
     char b[24];
-    snprintf(b, sizeof b, "REC %.1f s", rec_len / (float)GB_SR);
-    if ((SDL_GetTicks() / 400) % 2 == 0) badge(&bx, 2, b, C_REC);
-    else {
-      int w = text_w(b) + 8;
-      frame(bx, 2, w, 16, C_REC);
-      text(bx + 4, 2, b, C_REC);
-      bx += w + 4;
-    }
+    snprintf(b, sizeof b, "REC %.1fs", rec_len / (float)GB_SR);
+    if (blink) badge(&bx, 2, b, C_REC);
+    else { int w = text_w(b) + 8; frame(bx, 2, w, 16, C_REC); text(bx + 4, 2, b, C_REC); bx += w + 4; }
   }
-  char gb[24];
-  snprintf(gb, sizeof gb, "%2d granos", act);
+  if (g_orec_f) badge(&bx, 2, blink ? "OUT" : "out", C_REC);
+  /* derecha: botones L R, joysticks y granos */
+  char gb[16];
+  snprintf(gb, sizeof gb, "%2dg", act);
   text_r(W - 8, 2, gb, C_DIM);
-  /* los dos joysticks */
   for (int j = 0; j < 2; j++) {
-    int x = W - 8 - 80 - 40 + j * 20, y = 2;
+    int x = W - 8 - 32 - 40 + j * 20, y = 2;
     fill(x, y, 16, 16, C_PANEL, 255);
     frame(x, y, 16, 16, E.p[P_JOYL_MODE + j] >= 0.5f ? C_SEL : C_DIM);
     int px = x + 7 + (int)(srcv[S_JLX + 2 * j] * 6), py = y + 7 - (int)(srcv[S_JLY + 2 * j] * 6);
     fill(px, py, 3, 3, C_FRZ, 255);
   }
+  for (int b = 0; b < 2; b++) {
+    int x = W - 8 - 32 - 40 - 36 + b * 17;
+    float mo = srcv[b ? S_BTNR : S_BTNL], ho = srcv[b ? S_BTNR_HOLD : S_BTNL_HOLD];
+    float v = mo > ho ? mo : ho;
+    fill(x, 2, 15, 16, v > 0.05f ? C_MOD : C_PANEL, (Uint8)(v > 0.05f ? 80 + 175 * v : 255));
+    text(x + 4, 2, b ? "R" : "L", v > 0.5f ? C_BG : C_DIM);
+  }
 
   /* onda */
-  const int WX = 8, WY = 22, WW = W - 16, WH = 128;
+  const int WX = 8, WY = 22, WW = W - 16, WH = 96;
   fill(WX, WY, WW, WH, C_PANEL, 255);
   int mid = WY + WH / 2;
   if (mode == GB_MODE_LIVE) {
@@ -522,11 +856,16 @@ static void draw(void) {
       }
       g_cols[x] = pk;
     }
-    /* zona de lectura: RETARDO + SCAN, y la dispersión hacia el pasado */
     float sp = E.m[P_SPRAY] * GB_SR / 1000.f / GB_RING_LEN;
     int x1 = WX + (int)(rp * WW), x0 = WX + (int)((rp - sp) * WW);
     if (x1 - x0 < 2) x0 = x1 - 2;
     fill(x0, WY, x1 - x0, WH, C_LIVE, 40);
+    if (E.m[P_ONSET] > 0)
+      for (int i = 0; i < GB_LIVE_ONSETS; i++)
+        if (E.live_on[i]) {
+          int x = WX + (int)((1.f - (float)((wpos - E.live_on[i]) & GB_RING_MASK) / GB_RING_LEN) * WW);
+          fill(x, WY + 1, 1, 6, C_SEL, 255);
+        }
   } else if (loop_len > 0) {
     for (int x = 0; x < WW; x++) {
       int a = (int)((float)x / WW * loop_len), b = (int)((float)(x + 1) / WW * loop_len);
@@ -537,9 +876,18 @@ static void draw(void) {
       }
       g_cols[x] = pk;
     }
+    /* ventana del cabezal */
+    float w0 = E.m[P_SCAN] / 100.f, ww = E.m[P_WINDOW] / 100.f;
+    if (ww < 0.999f) {
+      int xa = WX + (int)(w0 * WW), xb = WX + (int)((w0 + ww) * WW);
+      fill(xa, WY + WH - 4, (xb > WX + WW ? WX + WW : xb) - xa, 4, C_STR, 120);
+      if (xb > WX + WW) fill(WX, WY + WH - 4, xb - WX - WW, 4, C_STR, 120);
+    }
     float sp = E.m[P_SPRAY] * GB_SR / 1000.f / loop_len;
     int x0 = WX + (int)((rp - sp) * WW), x1 = WX + (int)((rp + sp) * WW);
     fill(x0, WY, x1 - x0 + 1, WH, C_STR, 40);
+    if (E.m[P_ONSET] > 0)
+      for (int i = 0; i < E.loop_on_n; i++) fill(WX + (int)((float)E.loop_on[i] / loop_len * WW), WY + 1, 1, 6, C_SEL, 255);
   } else {
     memset(g_cols, 0, sizeof g_cols);
   }
@@ -548,7 +896,6 @@ static void draw(void) {
     int h = (int)(sqrtf(g_cols[x] > 1 ? 1 : g_cols[x]) * (WH / 2 - 2));
     SDL_RenderDrawLine(R, WX + x, mid - h, WX + x, mid + h);
   }
-  /* granos */
   for (int i = 0; i < ngv; i++) {
     if ((g_gv[i].src == 1) != (mode == GB_MODE_STRETCH)) continue;
     int x = WX + (int)(g_gv[i].pos * WW);
@@ -557,8 +904,7 @@ static void draw(void) {
     SDL_RenderDrawLine(R, x, mid - h, x, mid + h);
     SDL_RenderDrawLine(R, x + 1, mid - h / 2, x + 1, mid + h / 2);
   }
-  /* cabezal de lectura (con SCAN) */
-  if (mode == GB_MODE_STRETCH ? loop_len > 0 : 1) {
+  if (mode == GB_MODE_LIVE || loop_len > 0) {
     int x = WX + (int)(rp * WW);
     color(C_TXT, 255);
     SDL_RenderDrawLine(R, x, WY, x, WY + WH - 1);
@@ -581,7 +927,7 @@ static void draw(void) {
   frame(WX, WY, WW, WH, C_DIM);
 
   /* medidores */
-  int my = WY + WH + 6;
+  int my = WY + WH + 4;
   float meters[2] = {inpk, outpk};
   const char *ml[2] = {"IN", "OUT"};
   for (int m = 0; m < 2; m++) {
@@ -592,41 +938,56 @@ static void draw(void) {
     fill(x + 32, my + 4, fw, 8, meters[m] > 0.95f ? C_REC : C_LIVE, 255);
   }
 
-  int ty = my + 22;
-  if (g_modview) {
-    draw_modview(ty, srcv);
-    text(8, H - 36, "^v fuente  <> cantidad  START = 0", C_DIM);
-    text(8, H - 18, "L1/R1 otro destino  R2 o B volver", C_DIM);
+  int ty = my + 20;
+  int pages_lr = E.p[P_PAGE_BTNS] >= 0.5f;
+  if (g_view == V_SLOTS) {
+    draw_slots(ty, srcv);
+    text(8, H - 36, "^v fila  <> cambia  START = quitar/0", C_DIM);
+    text(8, H - 18, pages_lr ? "L1/R1 otro destino  X o B volver" : "L2/R2 otro destino  X o B volver", C_DIM);
+    return;
+  }
+  if (g_view == V_MATRIX) {
+    draw_matrix(ty, srcv);
+    text(8, H - 36, "^v ruteo  <> cantidad  START quitar", C_DIM);
+    text(8, H - 18, "X abre INFO del destino   B volver", C_DIM);
     return;
   }
 
-  /* pestañas (las de LFO muestran su salida) */
-  int tw = (W - 16) / NPAGES;
-  for (int i = 0; i < NPAGES; i++) {
-    int x = 8 + i * tw;
+  /* pestañas: 6 visibles alrededor de la actual (las de LFO muestran su salida) */
+  const int NT = 6, tw = (W - 16) / NT;
+  int first = g_page - 2;
+  if (first > NPAGES - NT) first = NPAGES - NT;
+  if (first < 0) first = 0;
+  for (int k = 0; k < NT; k++) {
+    int i = first + k, x = 8 + k * tw;
     fill(x, ty, tw - 3, 18, i == g_page ? C_SEL : C_PANEL, 255);
     int w = text_w(PAGES[i].name);
     text(x + (tw - 3 - w) / 2, ty + 1, PAGES[i].name, i == g_page ? C_BG : C_DIM);
-    if (i >= 5 && i <= 7) {
-      int cx = x + (tw - 3) / 2, e = cx + (int)(srcv[S_LFO1 + i - 5] * ((tw - 3) / 2 - 1));
+    if (i >= PG_LFO1 && i < PG_LFO1 + 3) {
+      int cx = x + (tw - 3) / 2, e = cx + (int)(srcv[S_LFO1 + i - PG_LFO1] * ((tw - 3) / 2 - 1));
       fill(e < cx ? e : cx, ty + 16, abs(e - cx) + 1, 2, C_MOD, 255);
     }
   }
+  if (first > 0) fill(4, ty, 2, 18, C_DIM, 255);
+  if (first + NT < NPAGES) fill(W - 6, ty, 2, 18, C_DIM, 255);
+  char pn[16];
+  snprintf(pn, sizeof pn, "%d/%d", g_page + 1, NPAGES);
 
   /* filas */
   const Page *pg = &PAGES[g_page];
-  int ry = ty + 26;
-  for (int r = 0; r < pg->n; r++) draw_param_row(ry + r * 30, pg->rows[r], r == g_row, mode);
+  int ry = ty + 24;
+  for (int r = 0; r < pg->n; r++) draw_param_row(ry + r * 28, pg->rows[r], r == g_row, mode);
 
   /* ayuda */
   if (g_status[0]) text(8, H - 52, g_status, C_REC);
-  text(8, H - 36, "A freeze  B atrapar  X live/stretch  Y grabar", C_DIM);
-  text(8, H - 18, "L1/R1 pág.  R2/SEL+A mod  SEL fino  START def.", C_DIM);
+  text_r(W - 8, H - 36, pn, C_DIM);
+  text(8, H - 36, "A freeze B atrapar X info Y grabar", C_DIM);
+  text(8, H - 18, pages_lr ? "L1/R1 pág. L2/R2 mod SEL+X matriz" : "L2/R2 pág. L1/R1 mod SEL+X matriz", C_DIM);
 }
 
 /* ------------------------------------------------------------------ acciones */
-enum { A_NONE, A_UP, A_DOWN, A_LEFT, A_RIGHT, A_PPREV, A_PNEXT, A_FREEZE, A_GRAB, A_MODE, A_REC, A_FINE, A_RESET,
-       A_EXIT, A_MOD, A_CENTER_L, A_CENTER_R };
+enum { A_NONE, A_UP, A_DOWN, A_LEFT, A_RIGHT, A_PPREV, A_PNEXT, A_FREEZE, A_GRAB, A_INFO, A_REC, A_FINE, A_RESET,
+       A_EXIT, A_MATRIX, A_CENTER_L, A_CENTER_R, A_L1, A_R1, A_L2, A_R2 };
 
 static int g_fine, g_quit;
 
@@ -635,11 +996,21 @@ static void unlock(void) { if (g_play) SDL_UnlockAudioDevice(g_play); }
 
 static void change_value(int dir) {
   int id = PAGES[g_page].rows[g_row];
-  if (id == ROW_SOURCE) {
+  switch (id) {
+  case ROW_SOURCE: {
     int n = g_cur_src + dir;
     if (n < 0) n = 0;
     if (n >= g_nsrc) n = g_nsrc - 1;
     if (n != g_cur_src) set_source(n);
+    return;
+  }
+  case ROW_RECOUT: if (dir > 0 || g_orec_f) orec_toggle(); return;
+  case ROW_SLOT: g_mem_slot = (g_mem_slot + dir + 7) % 8 + 1; return;
+  case ROW_LOAD: if (dir > 0) mem_load(g_mem_slot); return;
+  case ROW_SAVE:
+    if (dir <= 0) return;
+    if (g_save_armed && !SDL_TICKS_PASSED(SDL_GetTicks(), g_save_armed)) { g_save_armed = 0; mem_save(g_mem_slot); }
+    else { g_save_armed = SDL_GetTicks() + 2000; toast("pulsa > otra vez para guardar"); }
     return;
   }
   lock();
@@ -661,32 +1032,77 @@ static int mod_dest_step(int id, int dir) {
   return list[(at + dir + n) % n];
 }
 
-static void open_modview(void) {
-  int id = PAGES[g_page].rows[g_row];
-  if (id < 0 || (GB_PARAMS[id].flags & F_NOMOD)) { toast("este parámetro no se modula"); return; }
-  g_mod_dest = id;
-  g_modview = 1;
-}
-
-static void act_modview(int a) {
+static void act_slots(int a) {
+  int i = g_slot_row / 2, s = g_slot_src[i], id = g_slot_dest;
   switch (a) {
-  case A_UP: g_mod_row = (g_mod_row + GB_NSRC - 1) % GB_NSRC; break;
-  case A_DOWN: g_mod_row = (g_mod_row + 1) % GB_NSRC; break;
+  case A_UP: g_slot_row = (g_slot_row + 5) % 6; break;
+  case A_DOWN: g_slot_row = (g_slot_row + 1) % 6; break;
   case A_LEFT:
   case A_RIGHT: {
-    float *v = &E.mod[g_mod_row][g_mod_dest];
-    float x = *v + (a == A_RIGHT ? 1 : -1) * (g_fine ? 0.01f : 0.05f);
-    x = roundf(x * 100.f) / 100.f;
-    if (x > 1.f) x = 1.f;
-    if (x < -1.f) x = -1.f;
-    lock(); *v = x; unlock();
+    int dir = a == A_RIGHT ? 1 : -1;
+    if (g_slot_row % 2 == 0) {
+      /* cambiar la fuente: la cantidad pasa a la nueva (saltando las de los otros slots) */
+      int ns = s;
+      for (int k = 0; k < GB_NSRC + 1; k++) {
+        ns += dir;
+        if (ns >= GB_NSRC) ns = -1;
+        if (ns < -1) ns = GB_NSRC - 1;
+        if (ns < 0) break;
+        if (ns != g_slot_src[(i + 1) % 3] && ns != g_slot_src[(i + 2) % 3] && E.mod[ns][id] == 0.f) break;
+      }
+      lock();
+      float amt = s >= 0 ? E.mod[s][id] : 0.f;
+      if (s >= 0) E.mod[s][id] = 0.f;
+      if (ns >= 0) E.mod[ns][id] = amt;
+      unlock();
+      g_slot_src[i] = ns;
+    } else if (s >= 0) {
+      float *v = &E.mod[s][id];
+      float x = *v + dir * (g_fine ? 0.01f : 0.05f);
+      x = roundf(x * 100.f) / 100.f;
+      if (x > 1.f) x = 1.f;
+      if (x < -1.f) x = -1.f;
+      lock(); *v = x; unlock();
+    } else {
+      toast("elige antes la FUENTE");
+    }
     break;
   }
-  case A_PPREV: g_mod_dest = mod_dest_step(g_mod_dest, -1); break;
-  case A_PNEXT: g_mod_dest = mod_dest_step(g_mod_dest, 1); break;
-  case A_RESET: lock(); E.mod[g_mod_row][g_mod_dest] = 0.f; unlock(); break;
+  case A_RESET:
+    if (s >= 0) {
+      lock(); E.mod[s][id] = 0.f; unlock();
+      if (g_slot_row % 2 == 0) g_slot_src[i] = -1;
+    }
+    break;
+  case A_PPREV: slots_open(mod_dest_step(id, -1)); break;
+  case A_PNEXT: slots_open(mod_dest_step(id, 1)); break;
+  case A_INFO:
+  case A_GRAB: g_view = V_LIST; break;
+  case A_MATRIX: g_view = V_MATRIX; break;
+  }
+}
+
+static void act_matrix(int a) {
+  int src[256], dst[256], n = mx_list(src, dst, 256);
+  switch (a) {
+  case A_UP: if (n) g_mx_row = (g_mx_row + n - 1) % n; break;
+  case A_DOWN: if (n) g_mx_row = (g_mx_row + 1) % n; break;
+  case A_LEFT:
+  case A_RIGHT:
+    if (n) {
+      float *v = &E.mod[src[g_mx_row]][dst[g_mx_row]];
+      float x = *v + (a == A_RIGHT ? 1 : -1) * (g_fine ? 0.01f : 0.05f);
+      x = roundf(x * 100.f) / 100.f;
+      if (x > 1.f) x = 1.f;
+      if (x < -1.f) x = -1.f;
+      if (x == 0.f) x = a == A_RIGHT ? 0.01f : -0.01f; /* en la matriz no desaparece al pasar por 0 */
+      lock(); *v = x; unlock();
+    }
+    break;
+  case A_RESET: if (n) { lock(); E.mod[src[g_mx_row]][dst[g_mx_row]] = 0.f; unlock(); } break;
+  case A_INFO: if (n) slots_open(dst[g_mx_row]); break;
   case A_GRAB:
-  case A_MOD: g_modview = 0; break;
+  case A_MATRIX: g_view = V_LIST; break;
   }
 }
 
@@ -718,7 +1134,16 @@ static void act(int a) {
     toast(s ? "JOY DER al centro" : "JOY IZQ al centro");
     return;
   }
-  if (g_modview && a != A_FREEZE && a != A_MODE && a != A_REC && a != A_EXIT) { act_modview(a); return; }
+  if (a == A_FREEZE) { lock(); gb_toggle_freeze(&E); unlock(); toast(E.p[P_FREEZE] >= 0.5f ? "FREEZE" : "FREEZE off"); return; }
+  if (a == A_REC) {
+    lock(); gb_toggle_rec(&E); unlock();
+    if (E.recording) toast("GRABANDO bucle...");
+    else { snprintf(b, sizeof b, "BUCLE %.1f s", E.loop_len / (float)GB_SR); toast(b); }
+    return;
+  }
+  if (a == A_EXIT) { g_quit = 1; return; }
+  if (g_view == V_SLOTS) { act_slots(a); return; }
+  if (g_view == V_MATRIX) { act_matrix(a); return; }
   switch (a) {
   case A_UP: g_row = (g_row + PAGES[g_page].n - 1) % PAGES[g_page].n; break;
   case A_DOWN: g_row = (g_row + 1) % PAGES[g_page].n; break;
@@ -726,42 +1151,33 @@ static void act(int a) {
   case A_RIGHT: change_value(1); break;
   case A_PPREV: g_page = (g_page + NPAGES - 1) % NPAGES; if (g_row >= PAGES[g_page].n) g_row = PAGES[g_page].n - 1; break;
   case A_PNEXT: g_page = (g_page + 1) % NPAGES; if (g_row >= PAGES[g_page].n) g_row = PAGES[g_page].n - 1; break;
-  case A_FREEZE: lock(); gb_toggle_freeze(&E); unlock(); toast(E.freeze ? "FREEZE" : "FREEZE off"); break;
   case A_GRAB:
-    lock(); gb_grab(&E); E.mode = GB_MODE_STRETCH; unlock();
+    lock(); gb_grab(&E); gb_set_mode(&E, GB_MODE_STRETCH); unlock();
     snprintf(b, sizeof b, "ATRAPADOS %.1f s", E.loop_len / (float)GB_SR);
     toast(b);
     break;
-  case A_MODE:
-    lock(); gb_set_mode(&E, E.mode == GB_MODE_LIVE ? GB_MODE_STRETCH : GB_MODE_LIVE); unlock();
-    toast(E.mode == GB_MODE_LIVE ? "LIVE" : "STRETCH");
-    break;
-  case A_REC:
-    lock(); gb_toggle_rec(&E); unlock();
-    if (E.recording) toast("GRABANDO bucle...");
-    else { snprintf(b, sizeof b, "BUCLE %.1f s", E.loop_len / (float)GB_SR); toast(b); }
-    break;
   case A_RESET: {
     int id = PAGES[g_page].rows[g_row];
-    if (id != ROW_SOURCE) { lock(); E.p[id] = GB_PARAMS[id].def; unlock(); }
+    if (id >= 0) { lock(); E.p[id] = GB_PARAMS[id].def; unlock(); }
     break;
   }
-  case A_MOD: open_modview(); break;
-  case A_EXIT: g_quit = 1; break;
+  case A_INFO: slots_open(PAGES[g_page].rows[g_row]); break;
+  case A_MATRIX: g_view = V_MATRIX; break;
   }
 }
 
+/* botones físicos -> acción. L1/R1/L2/R2 dependen de SIST. > PÁGINAS CON */
 static int map_button(int b) {
   switch (b) {
   case SDL_CONTROLLER_BUTTON_DPAD_UP: return A_UP;
   case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return A_DOWN;
   case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return A_LEFT;
   case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return A_RIGHT;
-  case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return A_PPREV;
-  case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return A_PNEXT;
+  case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return A_L1;
+  case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return A_R1;
   case SDL_CONTROLLER_BUTTON_A: return A_FREEZE;
   case SDL_CONTROLLER_BUTTON_B: return A_GRAB;
-  case SDL_CONTROLLER_BUTTON_X: return A_MODE;
+  case SDL_CONTROLLER_BUTTON_X: return A_INFO;
   case SDL_CONTROLLER_BUTTON_Y: return A_REC;
   case SDL_CONTROLLER_BUTTON_BACK: return A_FINE;
   case SDL_CONTROLLER_BUTTON_START: return A_RESET;
@@ -778,14 +1194,17 @@ static int map_key(SDL_Keycode k) {
   case SDLK_DOWN: return A_DOWN;
   case SDLK_LEFT: return A_LEFT;
   case SDLK_RIGHT: return A_RIGHT;
-  case SDLK_q: return A_PPREV;
-  case SDLK_w: return A_PNEXT;
+  case SDLK_q: return A_L2;
+  case SDLK_w: return A_R2;
+  case SDLK_a: return A_L1;
+  case SDLK_s: return A_R1;
   case SDLK_z: return A_FREEZE;
   case SDLK_x: return A_GRAB;
-  case SDLK_c: return A_MODE;
+  case SDLK_c: return A_INFO;
   case SDLK_v: return A_REC;
-  case SDLK_m: return A_MOD;
+  case SDLK_m: return A_MATRIX;
   case SDLK_o: return A_CENTER_L;
+  case SDLK_p: return A_CENTER_R;
   case SDLK_LSHIFT: case SDLK_RSHIFT: return A_FINE;
   case SDLK_BACKSPACE: case SDLK_RETURN: return A_RESET;
   case SDLK_ESCAPE: return A_EXIT;
@@ -793,11 +1212,21 @@ static int map_key(SDL_Keycode k) {
   return A_NONE;
 }
 
-static const int JOYACT[NJOY] = {A_UP, A_DOWN, A_LEFT, A_RIGHT, A_PPREV, A_PNEXT, A_FREEZE, A_GRAB, A_MODE,
-                                 A_REC, A_FINE, A_RESET, A_EXIT, A_MOD, A_CENTER_L, A_CENTER_R};
+static const int JOYACT[NJOY] = {A_UP, A_DOWN, A_LEFT, A_RIGHT, A_L1, A_R1, A_L2, A_R2, A_FREEZE, A_GRAB, A_INFO,
+                                 A_REC, A_FINE, A_RESET, A_EXIT, A_CENTER_L, A_CENTER_R};
 static int map_joy(int b) {
   for (int j = 0; j < NJOY; j++)
     if (g_joymap[j] == b) return JOYACT[j];
+  return A_NONE;
+}
+
+/* L1/R1/L2/R2: unos cambian de página y los otros son los botones de modulación */
+static int shoulder_role(int a, int *btn) {
+  int pages_l1 = E.p[P_PAGE_BTNS] >= 0.5f;
+  int is_l1 = a == A_L1 || a == A_R1;
+  int right = a == A_R1 || a == A_R2;
+  if (is_l1 == pages_l1) return right ? A_PNEXT : A_PPREV;
+  *btn = right;
   return -1;
 }
 
@@ -807,8 +1236,21 @@ static Uint32 g_held_next;
 static void press(int a) {
   if (a == A_NONE) return;
   if (a == A_FINE) { g_fine = 1; return; }
-  if (a == A_RESET && g_fine) a = A_EXIT;  /* SELECT + START */
-  if (a == A_FREEZE && g_fine) a = A_MOD;  /* SELECT + A */
+  if (a >= A_L1 && a <= A_R2) {
+    int btn, r = shoulder_role(a, &btn);
+    if (r < 0) { E.btn_in[btn] = 1; return; }
+    a = r;
+  }
+  if (g_fine) { /* combinaciones con SELECT */
+    if (a == A_RESET) a = A_EXIT;
+    else if (a == A_INFO) a = A_MATRIX;
+    else if (a == A_FREEZE) {
+      lock(); gb_set_mode(&E, E.mode == GB_MODE_LIVE ? GB_MODE_STRETCH : GB_MODE_LIVE); unlock();
+      toast(E.mode == GB_MODE_LIVE ? "LIVE" : "STRETCH");
+      return;
+    } else if (a == A_REC) { orec_toggle(); return; }
+    else if (g_view == V_LIST && (a == A_UP || a == A_DOWN)) a = a == A_UP ? A_PPREV : A_PNEXT;
+  }
   act(a);
   if (a == A_UP || a == A_DOWN || a == A_LEFT || a == A_RIGHT) {
     g_held = a;
@@ -817,6 +1259,11 @@ static void press(int a) {
 }
 static void release(int a) {
   if (a == A_FINE) g_fine = 0;
+  if (a >= A_L1 && a <= A_R2) {
+    int btn;
+    if (shoulder_role(a, &btn) < 0) E.btn_in[btn] = 0;
+    return;
+  }
   if (a == g_held) g_held = A_NONE;
 }
 
@@ -899,20 +1346,21 @@ int main(int argc, char **argv) {
 
   if (shot) {
     /* captura de pantalla para pruebas: pasa 6 s de --wav por el motor.
-     * GB_SHOT_MODE=stretch|freeze|rec  GB_SHOT_PAGE=n  GB_SHOT_ROW=n  GB_SHOT_MOD=1  GB_SHOT_JOY=lx,ly,rx,ry */
+     * GB_SHOT_MODE=stretch|freeze|rec  GB_SHOT_PAGE=n  GB_SHOT_ROW=n  GB_SHOT_VIEW=slots|matrix
+     * GB_SHOT_JOY=lx,ly,rx,ry  GB_SHOT_BTN=l,r */
     int n = 0;
     float *x = wav ? load_wav_f32(wav, &n) : NULL;
     static float out[2 * 256], in[2 * 256];
     int p = 0;
-    const char *m = getenv("GB_SHOT_MODE");
+    const char *m = getenv("GB_SHOT_MODE"), *v = getenv("GB_SHOT_VIEW");
     if (getenv("GB_SHOT_PAGE")) g_page = atoi(getenv("GB_SHOT_PAGE")) % NPAGES;
     if (getenv("GB_SHOT_ROW")) g_row = atoi(getenv("GB_SHOT_ROW")) % PAGES[g_page].n;
     if (getenv("GB_SHOT_JOY")) sscanf(getenv("GB_SHOT_JOY"), "%f,%f,%f,%f", &E.joy_in[0], &E.joy_in[1], &E.joy_in[2], &E.joy_in[3]);
-    if (getenv("GB_SHOT_MOD")) open_modview();
+    if (getenv("GB_SHOT_BTN")) sscanf(getenv("GB_SHOT_BTN"), "%d,%d", &E.btn_in[0], &E.btn_in[1]);
     for (int t = 0; t < GB_SR * 6; t += 256) {
       if (m && t >= GB_SR * 5 && t < GB_SR * 5 + 256) {
-        if (!strcmp(m, "stretch")) { gb_grab(&E); E.mode = GB_MODE_STRETCH; }
-        if (!strcmp(m, "freeze")) E.freeze = 1;
+        if (!strcmp(m, "stretch")) { gb_grab(&E); gb_set_mode(&E, GB_MODE_STRETCH); }
+        if (!strcmp(m, "freeze")) E.p[P_FREEZE] = 1;
         if (!strcmp(m, "rec")) gb_toggle_rec(&E);
       }
       for (int i = 0; i < 256; i++) {
@@ -921,6 +1369,9 @@ int main(int argc, char **argv) {
       }
       gb_process(&E, in, out, 256);
     }
+    if (v && !strcmp(v, "slots")) slots_open(PAGES[g_page].rows[g_row]);
+    if (v && !strcmp(v, "matrix")) g_view = V_MATRIX;
+    if (getenv("GB_SHOT_SLOTROW")) g_slot_row = atoi(getenv("GB_SHOT_SLOTROW"));
     g_cur_src = -1;
     draw();
     SDL_RenderPresent(R);
@@ -932,7 +1383,7 @@ int main(int argc, char **argv) {
 
   SDL_RendererInfo ri;
   int vsync = SDL_GetRendererInfo(R, &ri) == 0 && (ri.flags & SDL_RENDERER_PRESENTVSYNC);
-  int r2_down = 0, kb_joy = 0;
+  int trig_down[2] = {0, 0}, kb_joy = 0;
   const Uint8 *keys = SDL_GetKeyboardState(NULL);
   while (!g_quit) {
     SDL_Event ev;
@@ -949,10 +1400,13 @@ int main(int argc, char **argv) {
         case SDL_CONTROLLER_AXIS_LEFTY: g_axis[1] = -v; break;
         case SDL_CONTROLLER_AXIS_RIGHTX: g_axis[2] = v; break;
         case SDL_CONTROLLER_AXIS_RIGHTY: g_axis[3] = -v; break;
-        case SDL_CONTROLLER_AXIS_TRIGGERRIGHT: /* R2 = MOD */
-          if (v > 0.5f && !r2_down) { r2_down = 1; press(A_MOD); }
-          if (v < 0.3f) r2_down = 0;
+        case SDL_CONTROLLER_AXIS_TRIGGERLEFT:
+        case SDL_CONTROLLER_AXIS_TRIGGERRIGHT: { /* L2 / R2 son ejes: se tratan como botones */
+          int t = ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT;
+          if (v > 0.5f && !trig_down[t]) { trig_down[t] = 1; press(t ? A_R2 : A_L2); }
+          if (v < 0.3f && trig_down[t]) { trig_down[t] = 0; release(t ? A_R2 : A_L2); }
           break;
+        }
         }
         break;
       }
@@ -964,7 +1418,7 @@ int main(int argc, char **argv) {
       case SDL_JOYBUTTONDOWN:
         if (!SDL_IsGameController(ev.jbutton.which)) {
           int a = map_joy(ev.jbutton.button);
-          if (a >= 0) press(a);
+          if (a != A_NONE) press(a);
           else {
             char b[48];
             snprintf(b, sizeof b, "botón sin mapear: %d", ev.jbutton.button);
@@ -973,7 +1427,7 @@ int main(int argc, char **argv) {
         }
         break;
       case SDL_JOYBUTTONUP:
-        if (!SDL_IsGameController(ev.jbutton.which) && map_joy(ev.jbutton.button) >= 0) release(map_joy(ev.jbutton.button));
+        if (!SDL_IsGameController(ev.jbutton.which)) release(map_joy(ev.jbutton.button));
         break;
       case SDL_JOYHATMOTION:
         if (!SDL_IsGameController(ev.jhat.which)) { /* cruceta como hat */
@@ -1002,6 +1456,8 @@ int main(int argc, char **argv) {
       kb_joy = 0;
     }
     update_joys();
+    morph_update();
+    orec_drain();
     Uint32 now = SDL_GetTicks();
     if (g_held != A_NONE && SDL_TICKS_PASSED(now, g_held_next)) {
       act(g_held);
@@ -1012,6 +1468,7 @@ int main(int argc, char **argv) {
     if (!vsync) SDL_Delay(16); /* sin vsync: unos 60 fps sin gastar toda la CPU */
   }
 
+  if (g_orec_f) orec_toggle();
   save_cfg();
   SDL_CloseAudioDevice(g_play);
   if (g_cap) SDL_CloseAudioDevice(g_cap);
