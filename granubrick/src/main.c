@@ -67,6 +67,18 @@ static int g_block = 256;
 static char g_status[160] = "";
 static float g_joy2[4];             /* 2.ª capa de los joysticks (ver update_joys) */
 static int g_layer[2], g_start_used;
+static char g_auto_drv[32];
+/* botón de cada 2.ª capa: 0 = por defecto (START izq., SELECT der.), 1 = botón crudo de
+ * mando (joy N), 2 = tecla. se aprende en la página BOTONES */
+static int g_lbind_kind[2], g_lbind_val[2], g_learn = -1;
+static Uint32 g_learn_eat;
+static int lbind_match(int kind, int val) {
+  for (int s = 0; s < 2; s++) if (g_lbind_kind[s] == kind && g_lbind_val[s] == val) return s;
+  return -1;
+}          /* el sistema de audio que SDL eligió solo al arrancar */
+
+/* "ocupada": PipeWire suelta la tarjeta unos segundos después de dejar de usarla */
+static int is_busy(const char *e) { return e && (strstr(e, "busy") || strstr(e, "Busy")); }
 
 /* canales: entrada y salida pueden tener más de 2 (interfaces USB). se elige un par (L+R)
  * o un canal suelto (mono). l == r significa canal suelto. */
@@ -239,7 +251,12 @@ static void alsa_close(void) {
 /* abre "plughw:CARD=id,DEV=0" con nch canales (plug convierte formato y frecuencia) */
 static int alsa_open(const char *dev, int nch, char *err, size_t esz) {
   if (!alsa_load()) { snprintf(err, esz, "no hay libasound"); return -1; }
-  int r = A.open(&g_apcm, dev, SND_CAPTURE, 0);
+  int r = -1;
+  for (int tr = 0; tr < 10; tr++) { /* ocupada: se reintenta ~5 s */
+    if (tr) SDL_Delay(500);
+    r = A.open(&g_apcm, dev, SND_CAPTURE, 0);
+    if (r != -16) break; /* -EBUSY */
+  }
   if (r < 0) { snprintf(err, esz, "%s", A.strerror(r)); g_apcm = NULL; return -1; }
   r = A.set_params(g_apcm, SND_FLOAT_LE, SND_RW_INTERLEAVED, (unsigned)nch, GB_SR, 1, 20000);
   if (r < 0) { snprintf(err, esz, "%s", A.strerror(r)); A.close(g_apcm); g_apcm = NULL; return -1; }
@@ -441,7 +458,10 @@ static void set_source(int idx) {
     if (pc > 32) pc = 32;
     int ok = alsa_open(s->path, pc > 0 ? pc : 2, err, sizeof err);
     if (ok < 0 && pc > 2) ok = alsa_open(s->path, 2, err, sizeof err);
-    if (ok < 0) snprintf(g_status, sizeof g_status, "entrada ALSA: %s", strstr(err, "busy") ? "ocupada" : err);
+    if (ok < 0) {
+      snprintf(g_status, sizeof g_status, "entrada %.40s [ALSA directa]: %s", tmp, is_busy(err) ? "ocupada por PipeWire" : err);
+      printf("%s\n", g_status);
+    }
     else {
       if (ch_find(g_in_nch, g_in_want_l, g_in_want_r) < 0) { g_in_want_l = 0; g_in_want_r = g_in_nch > 1; }
       atomic_store(&g_in_l, g_in_want_l);
@@ -465,7 +485,11 @@ static void set_source(int idx) {
       want.channels = 2;
       g_cap = SDL_OpenAudioDevice(s->path, 1, &want, &have, 0);
     }
-    if (!g_cap) snprintf(g_status, sizeof g_status, "entrada: %s", audio_err());
+    if (!g_cap) {
+      const char *drv = SDL_GetCurrentAudioDriver();
+      snprintf(g_status, sizeof g_status, "entrada %.40s [%s]: %s", s->name, drv ? drv : "-", audio_err());
+      printf("%s\n", g_status);
+    }
     else {
       g_in_nch = have.channels > 0 ? have.channels : 2;
       if (ch_find(g_in_nch, g_in_want_l, g_in_want_r) < 0) { g_in_want_l = 0; g_in_want_r = g_in_nch > 1; }
@@ -531,12 +555,23 @@ static int open_output(int idx) {
   want.channels = (Uint8)(dc > 0 ? (dc > 32 ? 32 : dc) : 2);
   want.samples = (Uint16)g_block;
   want.callback = play_cb;
-  g_play = SDL_OpenAudioDevice(name, 0, &want, &have, SDL_AUDIO_ALLOW_CHANNELS_CHANGE);
-  if (!g_play && want.channels != 2) {
-    want.channels = 2;
-    g_play = SDL_OpenAudioDevice(name, 0, &want, &have, 0);
+  Uint8 ch0 = want.channels;
+  for (int tr = 0; tr < 10 && !g_play; tr++) { /* si está ocupada, se reintenta ~5 s */
+    if (tr) SDL_Delay(500);
+    want.channels = ch0;
+    g_play = SDL_OpenAudioDevice(name, 0, &want, &have, SDL_AUDIO_ALLOW_CHANNELS_CHANGE);
+    if (!g_play && want.channels != 2) {
+      want.channels = 2;
+      g_play = SDL_OpenAudioDevice(name, 0, &want, &have, 0);
+    }
+    if (!g_play && !is_busy(SDL_GetError())) break;
   }
-  if (!g_play) { snprintf(g_status, sizeof g_status, "salida %s: %s", g_outs[idx], audio_err()); return -1; }
+  if (!g_play) {
+    const char *drv = SDL_GetCurrentAudioDriver();
+    snprintf(g_status, sizeof g_status, "salida %.40s [%s]: %s", g_outs[idx], drv ? drv : "-", audio_err());
+    printf("%s\n", g_status);
+    return -1;
+  }
   g_cur_out = idx;
   g_out_nch = have.channels > 0 ? have.channels : 2;
   if (ch_find(g_out_nch, g_out_want_l, g_out_want_r) < 0) { g_out_want_l = 0; g_out_want_r = g_out_nch > 1; }
@@ -575,43 +610,53 @@ static void scan_sources(const char *extra_wav);
 /* cambia el sistema de audio (pulseaudio, pipewire, alsa...): con ALSA se ven las
  * tarjetas directamente, con todos sus canales */
 static int set_driver_keep(const char *drv, const char *src_keep, const char *out_keep) {
-  char src[96], out[96];
+  char src[96], out[96], oldn[32], why[200] = "";
   snprintf(src, sizeof src, "%s", src_keep);
   snprintf(out, sizeof out, "%s", out_keep);
-  g_status[0] = 0;
   const char *old = SDL_GetCurrentAudioDriver();
-  char oldn[32];
   snprintf(oldn, sizeof oldn, "%s", old ? old : "");
+  g_status[0] = 0;
   if (g_cap) { SDL_CloseAudioDevice(g_cap); g_cap = 0; }
   if (g_play) { SDL_CloseAudioDevice(g_play); g_play = 0; }
-  SDL_AudioQuit();
-  int ok = SDL_AudioInit(drv) == 0;
-  if (!ok) {
-    snprintf(g_status, sizeof g_status, "%s: %s", drv, SDL_GetError());
-    if (SDL_AudioInit(oldn[0] ? oldn : NULL) < 0) SDL_AudioInit(NULL);
+  /* se prueba el pedido, luego el de antes y luego el que eligió SDL al arrancar */
+  const char *order[3] = {drv, oldn, g_auto_drv};
+  int got = -1;
+  for (int k = 0; k < 3 && got < 0; k++) {
+    const char *d = order[k];
+    if (!d || !d[0] || (k > 0 && !strcmp(d, drv)) || (k == 2 && !strcmp(d, oldn))) continue;
+    SDL_AudioQuit();
+    if (SDL_AudioInit(d) < 0) {
+      if (!why[0]) snprintf(why, sizeof why, "%s no arranca: %.120s", d, SDL_GetError());
+      printf("audio %s no arranca: %s\n", d, SDL_GetError());
+      continue;
+    }
+    scan_drivers();
+    scan_sources(g_extra_wav);
+    scan_outputs();
+    if (open_output_any(find_output(out)) == 0) { got = k; break; }
+    if (!why[0]) snprintf(why, sizeof why, "%.180s", g_status);
   }
-  scan_drivers();
-  scan_sources(g_extra_wav);
-  scan_outputs();
-  static int depth;
-  if (open_output_any(find_output(out)) < 0 && ok && oldn[0] && strcmp(oldn, drv) && !depth) {
-    /* con este sistema no hay ninguna salida libre: se vuelve al de antes */
-    char why[160];
-    snprintf(why, sizeof why, "%s", g_status);
-    depth++;
-    set_driver_keep(oldn, src, out);
-    depth--;
-    snprintf(g_status, sizeof g_status, "%s: sin salida libre, vuelvo a %s (%.80s)", drv, oldn, why);
-    return -1;
+  if (got < 0) { /* nada: lo que SDL quiera */
+    SDL_AudioQuit();
+    SDL_AudioInit(NULL);
+    scan_drivers();
+    scan_sources(g_extra_wav);
+    scan_outputs();
+    open_output_any(0);
   }
-  int pick = 0;
+  int pick = g_nsrc - 1; /* SILENCIO si la entrada ya no existe */
   for (int i = 0; i < g_nsrc; i++) if (!strcmp(g_src[i].name, src)) pick = i;
-  if (src[0] && strcmp(g_src[pick].name, src)) { /* la entrada no existe en este sistema: la primera */
-    pick = 0;
-  }
+  if (!src[0]) pick = 0;
   g_cur_src = -1;
+  char st[160];
+  snprintf(st, sizeof st, "%s", g_status);
   set_source(pick);
-  return ok ? 0 : -1;
+  const char *now = SDL_GetCurrentAudioDriver();
+  if (got != 0) {
+    snprintf(g_status, sizeof g_status, "%.150s -> uso %s", why[0] ? why : st, now ? now : "-");
+    printf("%s\n", g_status);
+  } else if (!g_status[0] && st[0]) snprintf(g_status, sizeof g_status, "%s", st);
+  return got == 0 ? 0 : -1;
 }
 
 /* vuelve a listar entradas y salidas (se enchufó o desenchufó algo, o el sistema las
@@ -687,6 +732,15 @@ static int read_settings(const char *path, float *p, float (*mod)[P_COUNT], int 
     }
     if (sys) {
       if (!strcmp(k, "source")) { snprintf(g_saved_src, sizeof g_saved_src, "%s", v); continue; }
+      if (!strcmp(k, "capa_izq") || !strcmp(k, "capa_der")) {
+        int sd = k[5] == 'd', val;
+        char kind[16];
+        if (sscanf(v, "%15s %d", kind, &val) == 2) {
+          g_lbind_kind[sd] = !strcmp(kind, "joy") ? 1 : !strcmp(kind, "tecla") ? 2 : 0;
+          g_lbind_val[sd] = val;
+        }
+        continue;
+      }
       if (!strcmp(k, "salida")) { snprintf(g_saved_out, sizeof g_saved_out, "%s", v); continue; }
       if (!strcmp(k, "audio")) { snprintf(g_saved_drv, sizeof g_saved_drv, "%s", v); continue; }
       if (!strcmp(k, "canales_entrada")) { sscanf(v, "%d %d", &g_in_want_l, &g_in_want_r); continue; }
@@ -734,6 +788,8 @@ static void save_cfg(void) {
   if (g_cur_src >= 0) fprintf(f, "source %s\n", g_src[g_cur_src].name);
   if (g_cur_drv >= 0) fprintf(f, "audio %s\n", g_drvs[g_cur_drv]);
   if (g_cur_out > 0) fprintf(f, "salida %s\n", g_outs[g_cur_out]);
+  for (int sd = 0; sd < 2; sd++)
+    if (g_lbind_kind[sd]) fprintf(f, "capa_%s %s %d\n", sd ? "der" : "izq", g_lbind_kind[sd] == 1 ? "joy" : "tecla", g_lbind_val[sd]);
   fprintf(f, "canales_entrada %d %d\n", g_in_want_l, g_in_want_r);
   fprintf(f, "canales_salida %d %d\n", g_out_want_l, g_out_want_r);
   if (g_force_in_ch > 0) fprintf(f, "forzar_canales_entrada %d\n", g_force_in_ch);
@@ -982,6 +1038,8 @@ static void bibar(int x, int y, int w, int h, float v, Col c) {
 #define ROW_INCH (-7)
 #define ROW_OUTDEV (-8)
 #define ROW_OUTCH (-9)
+#define ROW_LAYER_L (-10)
+#define ROW_LAYER_R (-11)
 #define NROWS 5
 typedef struct { const char *name; int rows[NROWS]; int n; } Page;
 static const Page PAGES[] = {
@@ -1004,6 +1062,7 @@ static const Page PAGES[] = {
   {"MEMORIA", {ROW_SLOT, ROW_LOAD, ROW_SAVE}, 3},
   {"ENTRADA", {ROW_SOURCE, P_INGAIN, P_GATE, P_VOL, ROW_RECOUT}, 5},
   {"AUDIO", {ROW_DRIVER, ROW_SOURCE, ROW_INCH, ROW_OUTDEV, ROW_OUTCH}, 5},
+  {"BOTONES", {ROW_LAYER_L, ROW_LAYER_R}, 2},
   {"SIST.", {P_JOYL_MODE, P_JOYR_MODE, P_JOY_SMOOTH, P_BTN_RAMP, P_PAGE_BTNS}, 5},
 };
 #define NPAGES ((int)(sizeof PAGES / sizeof PAGES[0]))
@@ -1047,9 +1106,21 @@ static void draw_param_row(int y, int id, int sel, int mode) {
     if ((int)strlen(val) > 36) strcpy(val + 33, "...");
     nv = g_nsrc > 1 ? (float)g_cur_src / (g_nsrc - 1) : 0;
     break;
+  case ROW_LAYER_L:
+  case ROW_LAYER_R: {
+    int sd = id == ROW_LAYER_R;
+    nm = sd ? "CAPA 2 STICK DER" : "CAPA 2 STICK IZQ";
+    bar = 0;
+    if (g_learn == sd) snprintf(val, sizeof val, "pulsa el botón...");
+    else if (g_lbind_kind[sd] == 1) snprintf(val, sizeof val, "botón %d", g_lbind_val[sd]);
+    else if (g_lbind_kind[sd] == 2) snprintf(val, sizeof val, "tecla %.20s", SDL_GetKeyName(g_lbind_val[sd]));
+    else snprintf(val, sizeof val, "%s  (> aprender)", sd ? "SELECT" : "START");
+    break;
+  }
   case ROW_DRIVER:
     nm = "SISTEMA";
-    snprintf(val, sizeof val, "%s", g_cur_drv >= 0 ? g_drvs[g_cur_drv] : "-");
+    snprintf(val, sizeof val, "%s%s", g_cur_drv >= 0 ? g_drvs[g_cur_drv] : "-",
+             g_cur_drv >= 0 && !strcmp(g_drvs[g_cur_drv], g_auto_drv) ? "  (auto)" : "");
     nv = g_ndrv > 1 && g_cur_drv >= 0 ? (float)g_cur_drv / (g_ndrv - 1) : 0;
     break;
   case ROW_INCH:
@@ -1448,6 +1519,13 @@ static void change_value(int dir) {
     if (n != g_cur_src) set_source(n);
     return;
   }
+  case ROW_LAYER_L:
+  case ROW_LAYER_R: {
+    int sd = id == ROW_LAYER_R;
+    if (dir > 0) { g_learn = sd; toast("pulsa el botón para esta capa"); }
+    else { g_learn = -1; g_lbind_kind[sd] = 0; toast(sd ? "capa der.: SELECT" : "capa izq.: START"); }
+    return;
+  }
   case ROW_DRIVER: {
     if (g_ndrv < 2) return;
     int n = g_cur_drv + dir;
@@ -1733,11 +1811,11 @@ static Uint32 g_held_next;
 
 static void press(int a) {
   if (a == A_NONE) return;
-  if (a == A_FINE) { g_fine = 1; g_layer[1] = 1; g_start_used = 1; return; }
+  if (a == A_FINE) { g_fine = 1; if (!g_lbind_kind[1]) g_layer[1] = 1; g_start_used = 1; return; }
   /* L3/R3: fuentes de modulación (CLIC L3/R3); con SELECT, recentran el stick */
   if ((a == A_CENTER_L || a == A_CENTER_R) && !g_fine) { E.btn_in[a == A_CENTER_L ? 2 : 3] = 1; return; }
   /* START solo: 2.ª capa del stick izquierdo; el valor por defecto se pone al soltarlo, si no se movió */
-  if (a == A_RESET && !g_fine) { g_layer[0] = 1; g_start_used = 0; return; }
+  if (a == A_RESET && !g_fine && !g_lbind_kind[0]) { g_layer[0] = 1; g_start_used = 0; return; }
   if (a >= A_L1 && a <= A_R2) {
     int btn, r = shoulder_role(a, &btn);
     if (r < 0) { E.btn_in[btn] = 1; return; }
@@ -1760,9 +1838,9 @@ static void press(int a) {
   }
 }
 static void release(int a) {
-  if (a == A_FINE) { g_fine = 0; g_layer[1] = 0; }
+  if (a == A_FINE) { g_fine = 0; if (!g_lbind_kind[1]) g_layer[1] = 0; }
   if (a == A_CENTER_L || a == A_CENTER_R) { E.btn_in[a == A_CENTER_L ? 2 : 3] = 0; return; }
-  if (a == A_RESET && g_layer[0]) {
+  if (a == A_RESET && g_layer[0] && !g_lbind_kind[0]) {
     g_layer[0] = 0;
     if (!g_start_used) act(A_RESET);
     return;
@@ -1773,6 +1851,14 @@ static void release(int a) {
     return;
   }
   if (a == g_held) g_held = A_NONE;
+}
+
+/* botón crudo del mando que corresponde a un botón con mapeo (para los aprendidos) */
+static int ctl_raw_button(SDL_JoystickID which, int cbutton) {
+  SDL_GameController *gc = SDL_GameControllerFromInstanceID(which);
+  if (!gc) return -1;
+  SDL_GameControllerButtonBind bd = SDL_GameControllerGetBindForButton(gc, (SDL_GameControllerButton)cbutton);
+  return bd.bindType == SDL_CONTROLLER_BINDTYPE_BUTTON ? bd.value.button : -1;
 }
 
 /* ------------------------------------------------------------------ main */
@@ -1805,6 +1891,9 @@ int main(int argc, char **argv) {
 
   if (!shot) {
     load_sdl_extras();
+    setvbuf(stdout, NULL, _IOLBF, 0); /* granubrick.log al momento */
+    snprintf(g_auto_drv, sizeof g_auto_drv, "%s", SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "");
+    printf("sistema de audio automático: %s\n", g_auto_drv);
     /* sistema de audio guardado (si no se eligió uno con SDL_AUDIODRIVER) */
     if (g_saved_drv[0] && !getenv("SDL_AUDIODRIVER")) {
       const char *cur = SDL_GetCurrentAudioDriver();
@@ -1954,8 +2043,16 @@ int main(int argc, char **argv) {
         }
         rescan_devices();
         break;
-      case SDL_CONTROLLERBUTTONDOWN: press(map_button(ev.cbutton.button)); break;
-      case SDL_CONTROLLERBUTTONUP: release(map_button(ev.cbutton.button)); break;
+      case SDL_CONTROLLERBUTTONDOWN:
+        /* un botón aprendido para una 2.ª capa ya no hace lo de antes */
+        if (g_learn >= 0 || !SDL_TICKS_PASSED(SDL_GetTicks(), g_learn_eat)) break;
+        if (lbind_match(1, ctl_raw_button(ev.cbutton.which, ev.cbutton.button)) >= 0) break;
+        press(map_button(ev.cbutton.button));
+        break;
+      case SDL_CONTROLLERBUTTONUP:
+        if (lbind_match(1, ctl_raw_button(ev.cbutton.which, ev.cbutton.button)) >= 0) break;
+        release(map_button(ev.cbutton.button));
+        break;
       case SDL_CONTROLLERAXISMOTION: {
         float v = ev.caxis.value / 32767.f;
         switch (ev.caxis.axis) {
@@ -1978,7 +2075,19 @@ int main(int argc, char **argv) {
           for (int j = 0; j < 4; j++)
             if (g_axismap[j] == ev.jaxis.axis) g_axis[j] = (j & 1 ? -1.f : 1.f) * ev.jaxis.value / 32767.f;
         break;
-      case SDL_JOYBUTTONDOWN:
+      case SDL_JOYBUTTONDOWN: {
+        if (g_learn >= 0) { /* aprender el botón de una 2.ª capa */
+          g_lbind_kind[g_learn] = 1;
+          g_lbind_val[g_learn] = ev.jbutton.button;
+          char b[48];
+          snprintf(b, sizeof b, "capa %s: botón %d", g_learn ? "der." : "izq.", ev.jbutton.button);
+          toast(b);
+          g_learn = -1;
+          g_learn_eat = SDL_GetTicks() + 300; /* el mismo botón como botón de mando, no */
+          break;
+        }
+        int sd = lbind_match(1, ev.jbutton.button);
+        if (sd >= 0) { g_layer[sd] = 1; if (sd == 0) g_start_used = 1; break; }
         if (!SDL_IsGameController(ev.jbutton.which)) {
           int a = map_joy(ev.jbutton.button);
           if (a != A_NONE) press(a);
@@ -1989,9 +2098,13 @@ int main(int argc, char **argv) {
           }
         }
         break;
-      case SDL_JOYBUTTONUP:
+      }
+      case SDL_JOYBUTTONUP: {
+        int sd = lbind_match(1, ev.jbutton.button);
+        if (sd >= 0) { g_layer[sd] = 0; break; }
         if (!SDL_IsGameController(ev.jbutton.which)) release(map_joy(ev.jbutton.button));
         break;
+      }
       case SDL_JOYHATMOTION:
         if (!SDL_IsGameController(ev.jhat.which)) { /* cruceta como hat */
           static Uint8 last;
@@ -2005,8 +2118,28 @@ int main(int argc, char **argv) {
           last = v;
         }
         break;
-      case SDL_KEYDOWN: if (!ev.key.repeat) press(map_key(ev.key.keysym.sym)); break;
-      case SDL_KEYUP: release(map_key(ev.key.keysym.sym)); break;
+      case SDL_KEYDOWN: {
+        if (ev.key.repeat) break;
+        if (g_learn >= 0 && ev.key.keysym.sym != SDLK_ESCAPE) {
+          g_lbind_kind[g_learn] = 2;
+          g_lbind_val[g_learn] = ev.key.keysym.sym;
+          char b[64];
+          snprintf(b, sizeof b, "capa %s: tecla %.30s", g_learn ? "der." : "izq.", SDL_GetKeyName(ev.key.keysym.sym));
+          toast(b);
+          g_learn = -1;
+          break;
+        }
+        int sd = lbind_match(2, ev.key.keysym.sym);
+        if (sd >= 0) { g_layer[sd] = 1; break; }
+        press(map_key(ev.key.keysym.sym));
+        break;
+      }
+      case SDL_KEYUP: {
+        int sd = lbind_match(2, ev.key.keysym.sym);
+        if (sd >= 0) { g_layer[sd] = 0; break; }
+        release(map_key(ev.key.keysym.sym));
+        break;
+      }
       }
     }
     /* teclado: I J K L hacen de joystick izquierdo (para probar sin mando) */

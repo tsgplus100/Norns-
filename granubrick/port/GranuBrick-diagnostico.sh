@@ -20,6 +20,8 @@ OUT="$DIR/diagnostico.txt"
   echo; echo "=== mandos"; grep -E "^N:|^H:" /proc/bus/input/devices 2>&1
   echo; echo "=== SDL2"; ls -la /usr/lib/libSDL2* /usr/lib64/libSDL2* 2>&1
   echo "SDL_GAMECONTROLLERCONFIG=${SDL_GAMECONTROLLERCONFIG:-(vacío)}" | cut -c1-300
+  echo; echo "=== granubrick.log (la última vez que se abrió GranuBrick)"; tail -60 "$DIR/granubrick.log" 2>&1
+  echo; echo "=== granubrick.cfg (audio)"; grep -E "^(audio|salida|source|canales|forzar|capa)" "$DIR/granubrick.cfg" 2>&1
   echo; echo "=== granubrick --list"
   cd "$DIR" && ./granubrick --list 2>&1
   echo; echo "=== prueba de grabación de 2 s (arecord)"

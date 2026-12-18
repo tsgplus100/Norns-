@@ -41,11 +41,15 @@ fuentes de modulación de cualquier parámetro.
 | SELECT + Y | grabar la salida a WAV (empezar / parar) |
 | START (pulsar y soltar) | valor por defecto del parámetro (en INFO: quitar el ruteo) |
 | joysticks | fuentes de modulación (X e Y de cada uno) |
-| **START mantenido + joystick izq.** | **2.ª capa**: el stick izquierdo mueve JOY IZQ X 2 / Y 2; al soltar START se quedan fijas ahí |
-| **SELECT mantenido + joystick der.** | **2.ª capa** del stick derecho: JOY DER X 2 / Y 2, igual |
+| **START mantenido + joystick izq.** (o el botón elegido en BOTONES) | **2.ª capa**: el stick izquierdo mueve JOY IZQ X 2 / Y 2; al soltar START se quedan fijas ahí |
+| **SELECT mantenido + joystick der.** (o el botón elegido en BOTONES) | **2.ª capa** del stick derecho: JOY DER X 2 / Y 2, igual |
 | **L3 / R3** (pulsar el joystick) | **botones de modulación**: fuentes CLIC L3 / R3, momentáneas o HOLD (como L y R) |
 | SELECT + L3 / R3 | devolver ese joystick al centro, y su 2.ª capa (para el modo RETENER) |
 | SELECT + START, o MENU | salir; los ajustes y la modulación se guardan en `granubrick.cfg` |
+
+**¿Otros botones para la 2.ª capa?** (por ejemplo los dos que hay justo debajo de la pantalla):
+página **BOTONES** → CAPA 2 STICK IZQ / DER → **→** y pulsa el botón que quieras. **←** vuelve a
+START / SELECT. Ese botón deja de hacer lo que hacía antes dentro de la app.
 
 Mientras usas la 2.ª capa, la capa normal de ese stick se queda donde estaba; en la cabecera, el
 punto morado de cada recuadro es la 2.ª capa. Si START se pulsa y se suelta sin mover el stick, sigue
@@ -231,6 +235,9 @@ dice de la tarjeta), así que aparecen todos: por ejemplo `5+6 (de 8)`.
 ENTRADA, la que dice **(ALSA, N can.)**, por ejemplo `EP-136 (ALSA, 8 can.)`. Esa entrada se lee
 directa de la tarjeta con todos sus canales, mientras la salida sigue por PipeWire: así puedes elegir
 en SALIDA tanto la de la Brick como la de la interfaz.
+
+Si un sistema no arranca o no tiene ninguna salida libre, la app prueba el anterior y luego el
+automático (el que SDL elige solo, marcado «(auto)»), y dice en rojo por qué.
 
 Todo se guarda y se recupera al abrir. Si el sistema no informa de los canales (SDL antigua) se abre
 en estéreo; se puede forzar en `granubrick.cfg` con `forzar_canales_entrada 4` /
