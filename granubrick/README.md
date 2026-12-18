@@ -218,6 +218,11 @@ alsa: elige la interfaz en ENTRADA/SALIDA con pipewire o pulseaudio.
 Con **alsa**, los canales de las interfaces USB se leen de `/proc/asound` (lo que el propio Linux
 dice de la tarjeta), así que aparecen todos: por ejemplo `5+6 (de 8)`.
 
+**Lo recomendado con una interfaz USB multicanal**: SISTEMA = **pipewire** (o pulseaudio) y, en
+ENTRADA, la que dice **(ALSA, N can.)**, por ejemplo `EP-136 (ALSA, 8 can.)`. Esa entrada se lee
+directa de la tarjeta con todos sus canales, mientras la salida sigue por PipeWire: así puedes elegir
+en SALIDA tanto la de la Brick como la de la interfaz.
+
 Todo se guarda y se recupera al abrir. Si el sistema no informa de los canales (SDL antigua) se abre
 en estéreo; se puede forzar en `granubrick.cfg` con `forzar_canales_entrada 4` /
 `forzar_canales_salida 4`. `GranuBrick-diagnostico` lista cada sistema con sus dispositivos y canales.

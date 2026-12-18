@@ -17,6 +17,7 @@
  *   mayúsculas = SELECT, Retroceso = START, M = matriz, Esc = salir; joystick izquierdo con I J K L. */
 #include <SDL.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -36,7 +37,7 @@
 static GbEngine E;
 
 /* ------------------------------------------------------------------ fuentes */
-enum { SRC_CAPTURE, SRC_WAV, SRC_NONE };
+enum { SRC_CAPTURE, SRC_WAV, SRC_NONE, SRC_ALSA };
 typedef struct {
   int kind;
   char name[96];
@@ -155,14 +156,11 @@ static int dev_channels(const char *name, int iscapture) {
   return 0;
 }
 
-static void cap_cb(void *u, Uint8 *stream, int bytes) {
-  (void)u;
-  const float *x = (const float *)stream;
-  int nch = g_in_nch, cl = atomic_load_explicit(&g_in_l, memory_order_relaxed),
+static void push_capture(const float *x, int n, int nch) {
+  int cl = atomic_load_explicit(&g_in_l, memory_order_relaxed),
       cr = atomic_load_explicit(&g_in_r, memory_order_relaxed);
   if (cl >= nch) cl = 0;
   if (cr >= nch) cr = cl;
-  int n = bytes / (int)(nch * sizeof(float));
   unsigned w = atomic_load_explicit(&g_fifo_w, memory_order_relaxed);
   unsigned r = atomic_load_explicit(&g_fifo_r, memory_order_acquire);
   for (int i = 0; i < n; i++) {
@@ -175,6 +173,78 @@ static void cap_cb(void *u, Uint8 *stream, int bytes) {
   atomic_store_explicit(&g_fifo_w, w, memory_order_release);
 }
 
+static void cap_cb(void *u, Uint8 *stream, int bytes) {
+  (void)u;
+  push_capture((const float *)stream, bytes / (int)(g_in_nch * sizeof(float)), g_in_nch);
+}
+
+/* ---- entrada ALSA directa: la tarjeta USB con todos sus canales, mientras la salida sigue
+ * por PipeWire/Pulse (SDL solo puede usar un sistema a la vez). libasound se carga al vuelo. */
+typedef struct _snd_pcm snd_pcm_t;
+static struct {
+  int ok;
+  int (*open)(snd_pcm_t **, const char *, int, int);
+  int (*set_params)(snd_pcm_t *, int, int, unsigned, unsigned, int, unsigned);
+  long (*readi)(snd_pcm_t *, void *, unsigned long);
+  int (*recover)(snd_pcm_t *, int, int);
+  int (*close)(snd_pcm_t *);
+  const char *(*strerror)(int);
+} A;
+static snd_pcm_t *g_apcm;
+static SDL_Thread *g_athr;
+static atomic_int g_arun;
+#define SND_CAPTURE 1
+#define SND_FLOAT_LE 14
+#define SND_RW_INTERLEAVED 3
+
+static int alsa_load(void) {
+  if (A.ok) return A.ok > 0;
+  void *h = dlopen("libasound.so.2", RTLD_NOW);
+  A.ok = -1;
+  if (!h) return 0;
+  A.open = (int (*)(snd_pcm_t **, const char *, int, int))dlsym(h, "snd_pcm_open");
+  A.set_params = (int (*)(snd_pcm_t *, int, int, unsigned, unsigned, int, unsigned))dlsym(h, "snd_pcm_set_params");
+  A.readi = (long (*)(snd_pcm_t *, void *, unsigned long))dlsym(h, "snd_pcm_readi");
+  A.recover = (int (*)(snd_pcm_t *, int, int))dlsym(h, "snd_pcm_recover");
+  A.close = (int (*)(snd_pcm_t *))dlsym(h, "snd_pcm_close");
+  A.strerror = (const char *(*)(int))dlsym(h, "snd_strerror");
+  if (A.open && A.set_params && A.readi && A.recover && A.close && A.strerror) A.ok = 1;
+  return A.ok > 0;
+}
+
+static int alsa_thread(void *u) {
+  (void)u;
+  static float buf[256 * 32];
+  int nch = g_in_nch;
+  while (atomic_load(&g_arun)) {
+    long n = A.readi(g_apcm, buf, 256);
+    if (n < 0) {
+      if (A.recover(g_apcm, (int)n, 1) < 0) { fprintf(stderr, "alsa: %s\n", A.strerror((int)n)); break; }
+      continue;
+    }
+    push_capture(buf, (int)n, nch);
+  }
+  return 0;
+}
+
+static void alsa_close(void) {
+  if (g_athr) { atomic_store(&g_arun, 0); SDL_WaitThread(g_athr, NULL); g_athr = NULL; }
+  if (g_apcm) { A.close(g_apcm); g_apcm = NULL; }
+}
+
+/* abre "plughw:CARD=id,DEV=0" con nch canales (plug convierte formato y frecuencia) */
+static int alsa_open(const char *dev, int nch, char *err, size_t esz) {
+  if (!alsa_load()) { snprintf(err, esz, "no hay libasound"); return -1; }
+  int r = A.open(&g_apcm, dev, SND_CAPTURE, 0);
+  if (r < 0) { snprintf(err, esz, "%s", A.strerror(r)); g_apcm = NULL; return -1; }
+  r = A.set_params(g_apcm, SND_FLOAT_LE, SND_RW_INTERLEAVED, (unsigned)nch, GB_SR, 1, 20000);
+  if (r < 0) { snprintf(err, esz, "%s", A.strerror(r)); A.close(g_apcm); g_apcm = NULL; return -1; }
+  g_in_nch = nch;
+  atomic_store(&g_arun, 1);
+  g_athr = SDL_CreateThread(alsa_thread, "alsa-in", NULL);
+  return 0;
+}
+
 static void fill_input(float *in, int n) {
   const Source *s = g_cur_src >= 0 ? &g_src[g_cur_src] : NULL;
   if (s && s->kind == SRC_WAV && g_wav) {
@@ -185,7 +255,7 @@ static void fill_input(float *in, int n) {
     }
     return;
   }
-  if (s && s->kind == SRC_CAPTURE && g_cap) {
+  if (s && ((s->kind == SRC_CAPTURE && g_cap) || (s->kind == SRC_ALSA && g_apcm))) {
     unsigned w = atomic_load_explicit(&g_fifo_w, memory_order_acquire);
     unsigned r = atomic_load_explicit(&g_fifo_r, memory_order_relaxed);
     unsigned avail = w - r;
@@ -284,6 +354,24 @@ static void scan_sources(const char *extra_wav) {
     snprintf(s->name, sizeof s->name, "%s", nm);
     snprintf(s->path, sizeof s->path, "%s", nm);
   }
+  /* tarjetas con grabación, directas por ALSA */
+  FILE *cf = alsa_load() ? fopen("/proc/asound/cards", "r") : NULL;
+  char line[256];
+  while (cf && fgets(line, sizeof line, cf) && g_nsrc < MAX_SRC) {
+    int card;
+    char id[64], drv[64], shortname[128], pth[64];
+    if (sscanf(line, " %d [%63[^] ] ]: %63s - %127[^\n]", &card, id, drv, shortname) != 4) continue;
+    snprintf(pth, sizeof pth, "/proc/asound/card%d/pcm0c", card);
+    struct stat st;
+    if (stat(pth, &st)) continue;
+    int nch = proc_channels(shortname, 1);
+    Source *s = &g_src[g_nsrc++];
+    s->kind = SRC_ALSA;
+    if (nch > 0) snprintf(s->name, sizeof s->name, "%.60s (ALSA, %d can.)", shortname, nch);
+    else snprintf(s->name, sizeof s->name, "%.60s (ALSA)", shortname);
+    snprintf(s->path, sizeof s->path, "plughw:CARD=%s,DEV=0", id);
+  }
+  if (cf) fclose(cf);
   int first_wav = g_nsrc;
   if (extra_wav && g_nsrc < MAX_SRC) {
     Source *s = &g_src[g_nsrc++];
@@ -329,11 +417,34 @@ static void set_source(int idx) {
     SDL_CloseAudioDevice(g_cap);
     g_cap = 0;
   }
+  alsa_close();
   float *nw = NULL;
   int nl = 0;
   if (s->kind == SRC_WAV) {
     nw = load_wav_f32(s->path, &nl);
     if (!nw) snprintf(g_status, sizeof g_status, "no se pudo leer %s", s->name);
+  }
+  if (s->kind == SRC_ALSA) {
+    atomic_store(&g_fifo_w, 0);
+    atomic_store(&g_fifo_r, 0);
+    /* los canales: los que dice Linux (/proc) o los forzados en el cfg; si no se sabe, 2
+     * (plughw aceptaría cualquier número, inventando los que faltan) */
+    char tmp[96], err[128] = "";
+    snprintf(tmp, sizeof tmp, "%s", s->name);
+    char *par = strstr(tmp, " (ALSA");
+    if (par) *par = 0;
+    int pc = g_force_in_ch > 0 ? g_force_in_ch : proc_channels(tmp, 1);
+    if (pc > 32) pc = 32;
+    int ok = alsa_open(s->path, pc > 0 ? pc : 2, err, sizeof err);
+    if (ok < 0 && pc > 2) ok = alsa_open(s->path, 2, err, sizeof err);
+    if (ok < 0) snprintf(g_status, sizeof g_status, "entrada ALSA: %s", strstr(err, "busy") ? "ocupada" : err);
+    else {
+      if (ch_find(g_in_nch, g_in_want_l, g_in_want_r) < 0) { g_in_want_l = 0; g_in_want_r = g_in_nch > 1; }
+      atomic_store(&g_in_l, g_in_want_l);
+      atomic_store(&g_in_r, g_in_want_r);
+      printf("entrada %s (%s): %d canales\n", s->name, s->path, g_in_nch);
+      g_status[0] = 0;
+    }
   }
   if (s->kind == SRC_CAPTURE) {
     SDL_AudioSpec want = {0}, have;
@@ -939,7 +1050,7 @@ static void draw_param_row(int y, int id, int sel, int mode) {
     break;
   case ROW_INCH:
     nm = "CANALES ENTRADA";
-    if (g_cur_src >= 0 && g_src[g_cur_src].kind == SRC_CAPTURE && g_cap) {
+    if (g_cur_src >= 0 && ((g_src[g_cur_src].kind == SRC_CAPTURE && g_cap) || (g_src[g_cur_src].kind == SRC_ALSA && g_apcm))) {
       ch_label(atomic_load(&g_in_l), atomic_load(&g_in_r), g_in_nch, val, sizeof val);
       int k = ch_find(g_in_nch, atomic_load(&g_in_l), atomic_load(&g_in_r));
       nv = ch_nopts(g_in_nch) > 1 ? (float)k / (ch_nopts(g_in_nch) - 1) : 0;
@@ -1342,7 +1453,7 @@ static void change_value(int dir) {
     return;
   }
   case ROW_INCH: {
-    if (!g_cap) return;
+    if (!g_cap && !g_apcm) return;
     int k = ch_find(g_in_nch, atomic_load(&g_in_l), atomic_load(&g_in_r)) + dir, l, r;
     if (k < 0 || k >= ch_nopts(g_in_nch)) return;
     ch_opt(g_in_nch, k, &l, &r);
@@ -1710,7 +1821,7 @@ int main(int argc, char **argv) {
     g_extra_wav = wav;
     scan_sources(wav);
     for (int i = 0; i < g_nsrc; i++)
-      printf("  fuente %d: %s %s\n", i, g_src[i].kind == SRC_CAPTURE ? "[entrada]" : g_src[i].kind == SRC_WAV ? "[wav]" : "", g_src[i].name);
+      printf("  fuente %d: %s %s  %s\n", i, g_src[i].kind == SRC_CAPTURE ? "[entrada]" : g_src[i].kind == SRC_ALSA ? "[alsa]" : g_src[i].kind == SRC_WAV ? "[wav]" : "", g_src[i].name, g_src[i].kind == SRC_ALSA ? g_src[i].path : "");
     scan_outputs();
     for (int i = 1; i < g_nout; i++) printf("  salida %d: %s\n", i, g_outs[i]);
     for (int i = 0; i < SDL_NumJoysticks(); i++)
@@ -1902,6 +2013,7 @@ int main(int argc, char **argv) {
   save_cfg();
   SDL_CloseAudioDevice(g_play);
   if (g_cap) SDL_CloseAudioDevice(g_cap);
+  alsa_close();
   SDL_Quit();
   gb_free(&E);
   return 0;

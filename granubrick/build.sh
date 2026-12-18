@@ -12,7 +12,7 @@ SDL_INC=$(sdl2-config --cflags)
 mkdir -p build
 
 if [ "${1:-}" != "brick" ]; then
-  gcc $CFLAGS $SDL_INC -o build/granubrick src/main.c src/engine.c $(sdl2-config --libs) -lm
+  gcc $CFLAGS $SDL_INC -o build/granubrick src/main.c src/engine.c $(sdl2-config --libs) -lm -ldl
   gcc $CFLAGS -o build/render tools/render.c src/engine.c -lm
   echo "listo: build/granubrick build/render"
   exit 0
@@ -49,6 +49,6 @@ nm -u "$OUT/stub/main.o" | awk '{print $2}' | grep '^SDL_' | sort -u |
   -o "$OUT/stub/libSDL2-2.0.so.0" "$OUT/stub/sdl_stub.c"
 ln -sf libSDL2-2.0.so.0 "$OUT/stub/libSDL2.so"
 "${ZIG[@]}" cc -target $TARGET -mcpu=cortex_a53 $CFLAGS $SDL_INC -D_REENTRANT \
-  -s -o "$OUT/granubrick" src/main.c src/engine.c -L"$OUT/stub" -lSDL2 -lm -lpthread
+  -s -o "$OUT/granubrick" src/main.c src/engine.c -L"$OUT/stub" -lSDL2 -lm -lpthread -ldl
 "${ZIG[@]}" cc -target $TARGET -mcpu=cortex_a53 $CFLAGS -o "$OUT/render" tools/render.c src/engine.c -lm
 echo "listo: $OUT/granubrick"
