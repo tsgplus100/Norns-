@@ -29,6 +29,8 @@ OUT="$DIR/diagnostico.txt"
   echo; echo "=== granubrick.cfg (audio)"; grep -E "^(audio|salida|source|canales|forzar|capa)" "$DIR/granubrick.cfg" 2>&1
   echo; echo "=== granubrick --list"
   cd "$DIR" && ./granubrick --list 2>&1
+  echo; echo "=== prueba de salida: pitidos en cada tarjeta (440 Hz = canales 1+2, 880 = 3+4, 1320 = 5+6...)"
+  cd "$DIR" && ./granubrick --probar-salida 2>&1
   echo; echo "=== prueba de grabación de 2 s (arecord)"
   arecord -d 2 -f S16_LE -r 48000 -c 2 /tmp/gb_test.wav 2>&1 && ls -la /tmp/gb_test.wav
 } > "$OUT" 2>&1

@@ -250,6 +250,9 @@ static struct {
   const char *(*strerror)(int);
 } A;
 static snd_pcm_t *g_apcm;
+static atomic_int g_ain_fail, g_aout_fail; /* error que detuvo el hilo ALSA (0 = ninguno) */
+static atomic_int g_tone;                  /* tono de prueba en la salida */
+static atomic_uint g_out_blocks;           /* bloques de salida procesados (¿avanza?) */
 static SDL_Thread *g_athr;
 static atomic_int g_arun;
 #define SND_CAPTURE 1
@@ -551,7 +554,11 @@ static int alsa_thread(void *u) {
   while (atomic_load(&g_arun)) {
     long n = A.readi(g_apcm, buf, 256);
     if (n < 0) {
-      if (A.recover(g_apcm, (int)n, 1) < 0) { fprintf(stderr, "alsa: %s\n", A.strerror((int)n)); break; }
+      if (A.recover(g_apcm, (int)n, 1) < 0) {
+        printf("entrada ALSA detenida: %s\n", A.strerror((int)n));
+        atomic_store(&g_ain_fail, (int)n);
+        break;
+      }
       continue;
     }
     push_capture(buf, (int)n, nch);
@@ -641,6 +648,13 @@ static void play_cb(void *u, Uint8 *stream, int bytes) {
     int c = n > 1024 ? 1024 : n;
     fill_input(in, c);
     gb_process(&E, in, out, c);
+    if (atomic_load_explicit(&g_tone, memory_order_relaxed)) { /* 440 Hz que se enciende y apaga */
+      static unsigned ph;
+      for (int i = 0; i < c; i++, ph++) {
+        float t = (ph % GB_SR) < GB_SR * 6 / 10 ? 0.25f * sinf(6.2831853f * 440.f * (ph % GB_SR) / GB_SR) : 0.f;
+        out[2 * i] += t, out[2 * i + 1] += t;
+      }
+    }
     if (cl == cr)
       for (int i = 0; i < c; i++) dst[nch * i + cl] = 0.5f * (out[2 * i] + out[2 * i + 1]);
     else
@@ -657,6 +671,7 @@ static void play_cb(void *u, Uint8 *stream, int bytes) {
     dst += nch * c;
     n -= c;
   }
+  atomic_fetch_add_explicit(&g_out_blocks, 1, memory_order_relaxed);
 }
 
 /* ---- salida ALSA directa: escribe en la tarjeta (por ejemplo la interfaz USB) sin pasar por
@@ -675,7 +690,11 @@ static int alsa_out_thread(void *u) {
     play_cb(NULL, (Uint8 *)buf, (int)(256 * nch * sizeof(float)));
     SDL_UnlockMutex(g_amx);
     long n = A.writei(g_aout, buf, 256);
-    if (n < 0 && A.recover(g_aout, (int)n, 1) < 0) { fprintf(stderr, "alsa salida: %s\n", A.strerror((int)n)); break; }
+    if (n < 0 && A.recover(g_aout, (int)n, 1) < 0) {
+      printf("salida ALSA detenida: %s\n", A.strerror((int)n));
+      atomic_store(&g_aout_fail, (int)n);
+      break;
+    }
   }
   return 0;
 }
@@ -1474,6 +1493,7 @@ static void bibar(int x, int y, int w, int h, float v, Col c) {
 #define ROW_INCH (-7)
 #define ROW_OUTDEV (-8)
 #define ROW_OUTCH (-9)
+#define ROW_TONE (-12)
 #define ROW_BIND(i) (-20 - (i))
 #define IS_ROW_BIND(id) ((id) <= -20 && (id) > -20 - NBIND)
 #define NROWS 10
@@ -1493,7 +1513,7 @@ static const Page PAGES[] = {
   {"LFO3+MRF", {P_L3_SHAPE, P_L3_RATE, P_L3_LEVEL, P_L3_SYM, P_L3_RETRIG, P_MORPH_A, P_MORPH_B, P_MORPH}, 8, 4},
   {"MEMORIA", {ROW_SLOT, ROW_LOAD, ROW_SAVE}, 3, 0},
   {"ENTRADA", {ROW_SOURCE, P_INGAIN, P_GATE, P_VOL, ROW_RECOUT}, 5, 0},
-  {"AUDIO", {ROW_DRIVER, ROW_SOURCE, ROW_INCH, ROW_OUTDEV, ROW_OUTCH}, 5, 0},
+  {"AUDIO", {ROW_DRIVER, ROW_SOURCE, ROW_INCH, ROW_OUTDEV, ROW_OUTCH, ROW_TONE}, 6, 0},
   {"BOTONES", {ROW_BIND(B_FREEZE), ROW_BIND(B_INFO), ROW_BIND(B_BACK), ROW_BIND(B_REC), ROW_BIND(B_GRAB),
                ROW_BIND(B_MODE), ROW_BIND(B_RECOUT)}, 7, 0},
   {"CAPAS", {ROW_BIND(B_LAYER_L), ROW_BIND(B_LAYER_R)}, 2, 0},
@@ -1575,6 +1595,22 @@ static void draw_param_row(int y, int id, int sel, int mode) {
     snprintf(val, sizeof val, "%.28s  %d/%d", g_outs[g_cur_out], g_cur_out + 1, g_nout);
     nv = g_nout > 1 ? (float)g_cur_out / (g_nout - 1) : 0;
     break;
+  case ROW_TONE: {
+    static unsigned last_b;
+    static Uint32 last_t;
+    static int alive = 1;
+    Uint32 now = SDL_GetTicks();
+    if (SDL_TICKS_PASSED(now, last_t + 1000)) {
+      unsigned b = atomic_load(&g_out_blocks);
+      alive = b != last_b;
+      last_b = b, last_t = now;
+    }
+    nm = "TONO DE PRUEBA";
+    bar = 0;
+    snprintf(val, sizeof val, "%s · %s", atomic_load(&g_tone) ? "440 Hz" : "apagado",
+             alive ? "salida funcionando" : "SALIDA DETENIDA");
+    break;
+  }
   case ROW_OUTCH: {
     nm = "CANALES SALIDA";
     ch_label(atomic_load(&g_out_l), atomic_load(&g_out_r), g_out_nch, val, sizeof val);
@@ -2040,7 +2076,7 @@ static void draw(void) {
       text(8, H - 54, b, C_SEL);
     }
   } else
-    for (int r = 0; r < pg->n; r++) draw_param_row(ry + r * (pg->n > 5 ? 22 : 28), pg->rows[r], r == g_row, mode);
+    for (int r = 0; r < pg->n; r++) draw_param_row(ry + r * (pg->n <= 5 ? 28 : pg->n == 6 ? 25 : 22), pg->rows[r], r == g_row, mode);
 
   /* ayuda */
   if (g_status[0]) text(8, H - 54, g_status, C_REC);
@@ -2122,6 +2158,7 @@ static void change_value(int dir) {
     } else g_status[0] = 0;
     return;
   }
+  case ROW_TONE: atomic_store(&g_tone, dir > 0); toast(dir > 0 ? "tono de prueba: 440 Hz" : "tono apagado"); return;
   case ROW_OUTCH: {
     int k = ch_find(g_out_nch, atomic_load(&g_out_l), atomic_load(&g_out_r)) + dir, l, r;
     if (k < 0 || k >= ch_nopts(g_out_nch)) return;
@@ -2522,6 +2559,82 @@ static void on_key(SDL_Keycode k, int down) {
   else release(a);
 }
 
+/* --probar-salida: cada tarjeta con reproducción suena unos pitidos (canales 1+2, 3+4...) y se
+ * escribe qué pasó. para el diagnóstico */
+static void cat_file(const char *path) {
+  FILE *f = fopen(path, "r");
+  char l[256];
+  if (!f) { printf("    (%s: no se puede leer)\n", path); return; }
+  while (fgets(l, sizeof l, f)) printf("    %s", l);
+  fclose(f);
+}
+static int probe_outputs(void) {
+  setvbuf(stdout, NULL, _IOLBF, 0);
+  if (!alsa_load()) { printf("no hay libasound.so.2\n"); return 1; }
+  FILE *cf = fopen("/proc/asound/cards", "r");
+  char line[256];
+  if (!cf) { printf("no hay /proc/asound/cards\n"); return 1; }
+  static float buf[1024 * 32];
+  while (fgets(line, sizeof line, cf)) {
+    int card;
+    char id[64], drv[64], sn[128], pth[96];
+    if (sscanf(line, " %d [%63[^] ] ]: %63s - %127[^\n]", &card, id, drv, sn) != 4) continue;
+    snprintf(pth, sizeof pth, "/proc/asound/card%d/pcm0p", card);
+    struct stat st;
+    if (stat(pth, &st)) continue;
+    int nch = proc_channels(sn, 0);
+    printf("\n=== tarjeta %d [%s] %s: %d canales de salida según /proc\n", card, id, sn, nch);
+    pw_release(id);
+    mixer_fix(id, 0, 1, 1);
+    char dev[96];
+    snd_pcm_t *pcm;
+    snprintf(dev, sizeof dev, "hw:CARD=%s,DEV=0", id);
+    int r = A.open(&pcm, dev, 0, 0);
+    printf("  abrir %s: %s\n", dev, r < 0 ? A.strerror(r) : "OK");
+    if (r >= 0) A.close(pcm);
+    snprintf(dev, sizeof dev, "plughw:CARD=%s,DEV=0", id);
+    int tries[2] = {nch > 0 ? (nch > 32 ? 32 : nch) : 2, 2};
+    for (int t = 0; t < 2; t++) {
+      if (t && tries[1] == tries[0]) break;
+      int ch = tries[t];
+      r = A.open(&pcm, dev, 0, 0);
+      if (r < 0) { printf("  abrir %s: %s\n", dev, A.strerror(r)); break; }
+      r = A.set_params(pcm, SND_FLOAT_LE, SND_RW_INTERLEAVED, (unsigned)ch, GB_SR, 1, 100000);
+      printf("  %s con %d canales, 48000 Hz, float: %s\n", dev, ch, r < 0 ? A.strerror(r) : "OK");
+      if (r < 0) { A.close(pcm); continue; }
+      snprintf(pth, sizeof pth, "/proc/asound/card%d/pcm0p/sub0/hw_params", card);
+      int npairs = (ch + 1) / 2;
+      if (npairs > 4) npairs = 4;
+      for (int pr = 0; pr < npairs; pr++) {
+        int c0 = 2 * pr, c1 = 2 * pr + 1 < ch ? 2 * pr + 1 : c0;
+        long total = 0, err = 0;
+        unsigned ph = 0;
+        for (int blk = 0; blk < GB_SR * 7 / 10 / 1024; blk++) { /* 0,7 s */
+          memset(buf, 0, sizeof(float) * 1024 * ch);
+          for (int i = 0; i < 1024; i++, ph++) {
+            float v = 0.3f * sinf(6.2831853f * (440.f * (pr + 1)) * ph / GB_SR);
+            buf[ch * i + c0] = v;
+            buf[ch * i + c1] = v;
+          }
+          long n = A.writei(pcm, buf, 1024);
+          if (n < 0) { err = n; if (A.recover(pcm, (int)n, 1) < 0) break; }
+          else total += n;
+        }
+        if (pr == 0) { printf("  hw_params mientras suena:\n"); cat_file(pth); }
+        printf("  pitido %d Hz en canales %d+%d: %ld muestras escritas%s%s\n", 440 * (pr + 1), c0 + 1, c1 + 1, total,
+               err ? ", error: " : "", err ? A.strerror((int)err) : "");
+        SDL_Delay(300);
+      }
+      A.close(pcm);
+      break;
+    }
+  }
+  fclose(cf);
+  mixer_restore();
+  pw_restore_except(NULL, NULL);
+  return 0;
+}
+
 /* ------------------------------------------------------------------ main */
 static void open_controllers(void) {
   for (int i = 0; i < SDL_NumJoysticks(); i++) {
@@ -2540,6 +2653,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--screenshot") && i + 1 < argc) shot = argv[++i];
     else if (!strcmp(argv[i], "--window")) windowed = 1;
     else if (!strcmp(argv[i], "--list")) list = 1;
+    else if (!strcmp(argv[i], "--probar-salida")) return probe_outputs();
   }
   if (g_block < 64) g_block = 64;
   if (g_block > 2048) g_block = 2048;
@@ -2770,6 +2884,29 @@ int main(int argc, char **argv) {
     morph_update();
     orec_drain();
     Uint32 now = SDL_GetTicks();
+    { /* un hilo ALSA se detuvo por un error: se avisa y se reabre (como mucho cada 3 s) */
+      static Uint32 next_re;
+      int fo = atomic_load(&g_aout_fail), fi = atomic_load(&g_ain_fail);
+      if ((fo || fi) && SDL_TICKS_PASSED(now, next_re)) {
+        next_re = now + 3000;
+        if (fo) {
+          atomic_store(&g_aout_fail, 0);
+          char e[96];
+          snprintf(e, sizeof e, "%s", A.strerror(fo));
+          int ok = open_output(g_cur_out);
+          snprintf(g_status, sizeof g_status, "salida ALSA se detuvo (%s): %s", e, ok == 0 ? "reabierta" : "no se pudo reabrir");
+          printf("%s\n", g_status);
+        }
+        if (fi) {
+          atomic_store(&g_ain_fail, 0);
+          char e[96];
+          snprintf(e, sizeof e, "%s", A.strerror(fi));
+          set_source(g_cur_src);
+          snprintf(g_status, sizeof g_status, "entrada ALSA se detuvo (%s): reabierta", e);
+          printf("%s\n", g_status);
+        }
+      }
+    }
     { /* cada 2 s: mixer de la interfaz (vuelve a -127 dB tras dormir) y tarjetas que ya no se usan */
       static Uint32 next_mx;
       if (SDL_TICKS_PASSED(now, next_mx)) {

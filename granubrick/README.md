@@ -249,6 +249,12 @@ También puedes entrar por SSH (`ssh root@knulli`, contraseña de fábrica `linu
   se sube a 0 dB mientras GranuBrick lo usa y se restaura al salir.
 - **CPU en "performance"** mientras la app está abierta (evita cortes); al salir vuelve a como estaba.
 
+**¿No suena la salida?** En **AUDIO → TONO DE PRUEBA** (→) suena un pitido de 440 Hz en la
+salida elegida, aunque no entre nada; a la derecha dice si la salida está funcionando o DETENIDA.
+Si un error detiene la salida o la entrada ALSA directa, aparece en rojo y se reabre sola.
+**GranuBrick-diagnostico** prueba además cada tarjeta con pitidos (440 Hz en 1+2, 880 Hz en 3+4,
+1320 Hz en 5+6, 1760 Hz en 7+8) y anota en `diagnostico.txt` qué pasó con cada una.
+
 En `granubrick.log` quedan líneas `mixer …` y `PipeWire soltó …` con lo que se cambió.
 
 Página **AUDIO** (la penúltima):
