@@ -139,10 +139,25 @@ así escuchas si la rejilla calza con el bombo.
 Al salir, la rejilla se **guarda para ese tema** (en `torna/rejillas.txt`) y se usa cada vez que lo cargues,
 también por encima de la de rekordbox. El deck muestra la etiqueta **GRID**.
 
-Si los botones no corresponden (cada firmware los numera distinto), o si los **botones amarillos** o los
-**joysticks** no responden: **START > AJUSTES > APRENDER BOTONES**, y pulsa cada botón que te pida
-(al final te pide pulsar cada joystick, los botones amarillos y mover cada joystick a la derecha). Se guardan en
-`torna/controles.cfg`; borra ese archivo para volver a los de fábrica.
+### Pestaña CONTROLES (START > CONTROLES)
+
+| Opción | Valores |
+|---|---|
+| TORNAMESA | joysticks / L2-R2 / joysticks + L2-R2: qué controles hacen de plato |
+| JOYSTICKS | izq = deck A, der = deck B (o al revés) |
+| SENSIBILIDAD | 1 a 5: cuánto empuja o frena el joystick y qué tan rápido busca |
+| ELEGIR DECK CON | botones amarillos / L1-R1 / ambos |
+
+Debajo está la lista de **todas las funciones** con el control asignado a cada una:
+
+- Elige una función con arriba/abajo y pulsa **derecha (>)**: aparece "pulsa el control para…";
+  pulsa el botón que quieras (o mueve el joystick, en las filas de eje). No hace falta el botón A.
+- **Izquierda (<)** devuelve esa función a su control de fábrica.
+- Abajo de la pantalla, **"detectado:"** muestra en vivo qué control físico llega cuando tocas algo
+  (por ejemplo `botón 3 -> A`). Sirve para ver qué manda cada botón de tu Brick.
+- **ASISTENTE: TODOS** pide los controles uno por uno; **VOLVER A FÁBRICA** borra todas las asignaciones.
+
+Las asignaciones se guardan en `torna/controles.cfg`.
 
 ## Compilar
 

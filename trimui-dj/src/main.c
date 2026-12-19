@@ -37,6 +37,11 @@ static double held_since[NBT];
 static double next_repeat[NBT];
 
 static int focus = 0;
+// opciones de control (pestaña CONTROLES)
+static int jog_src = 0;      // tornamesa: 0 joysticks, 1 L2/R2, 2 ambos
+static int jog_swap = 0;     // 1 = joystick izquierdo para el deck B
+static int jog_sens = 3;     // 1..5
+static int deck_sel = 2;     // elegir deck: 0 botones amarillos, 1 L1/R1, 2 ambos
 static int param_sel[2] = {P_HIGH, P_HIGH};
 static int single_view = 0;
 static int running = 1;
@@ -63,7 +68,7 @@ void app_toast(const char *fmt, ...) {
 // controles: teclado, mando (GameController) o botones aprendidos
 // ---------------------------------------------------------------------------
 
-// un control aprendido: tipo 'K' tecla, 'B' botón, 'H' hat, 'A' eje
+// un control físico: 'K' tecla, 'B' botón, 'H' cruz (hat), 'A' eje usado como botón, 'X' eje analógico
 typedef struct { char type; int idx; int val; } Bind;
 static Bind learned[NLEARN];
 static int have_learned = 0;
@@ -152,7 +157,8 @@ static void save_controls(void) {
 
 static int find_learned(char type, int idx, int val) {
   for (int b = 0; b < NBT; b++)
-    if (learned[b].type == type && learned[b].idx == idx && (type == 'B' || type == 'K' || learned[b].val == val))
+    if (learned[b].type == type && learned[b].idx == idx && (type == 'B' || type == 'K' || learned[b].val == val) &&
+        type != 'X')
       return b;
   return -1;
 }
@@ -168,6 +174,7 @@ static void cfg_save(void) {
           E.out[1].enabled, E.out[1].name, E.out[1].want_ch);
   fprintf(f, "a_out=%d\na_route=%d\nb_out=%d\nb_route=%d\n", E.deck[0].out, E.deck[0].route, E.deck[1].out,
           E.deck[1].route);
+  fprintf(f, "jog_src=%d\njog_swap=%d\njog_sens=%d\ndeck_sel=%d\n", jog_src, jog_swap, jog_sens, deck_sel);
   fprintf(f, "pitch_range=%g\nbuffer=%d\nmaster=%g\nview=%d\nmusic_dir=%s\n", E.pitch_range, E.buffer, E.master,
           single_view, music_dir);
   fclose(f);
@@ -196,6 +203,10 @@ static void cfg_load(void) {
     else if (!strcmp(k, "buffer")) E.buffer = atoi(v);
     else if (!strcmp(k, "master")) E.master = (float)atof(v);
     else if (!strcmp(k, "view")) single_view = atoi(v) ? 1 : 0;
+    else if (!strcmp(k, "jog_src")) jog_src = atoi(v) % 3;
+    else if (!strcmp(k, "jog_swap")) jog_swap = atoi(v) ? 1 : 0;
+    else if (!strcmp(k, "jog_sens")) jog_sens = atoi(v) < 1 ? 1 : atoi(v) > 5 ? 5 : atoi(v);
+    else if (!strcmp(k, "deck_sel")) deck_sel = atoi(v) % 3;
     else if (!strcmp(k, "music_dir")) snprintf(music_dir, sizeof music_dir, "%s", v);
   }
   fclose(f);
@@ -210,8 +221,8 @@ static void cfg_load(void) {
 // menú
 // ---------------------------------------------------------------------------
 
-enum { TAB_LIB, TAB_OUT, TAB_SET, NTABS };
-static const char *TAB_NAME[NTABS] = {"BIBLIOTECA", "SALIDAS", "AJUSTES"};
+enum { TAB_LIB, TAB_OUT, TAB_CTL, TAB_SET, NTABS };
+static const char *TAB_NAME[NTABS] = {"BIBLIOTECA", "SALIDAS", "CONTROLES", "AJUSTES"};
 static int menu_open = 0, menu_tab = TAB_LIB;
 
 void app_close_menu(void) { menu_open = 0; }
@@ -327,6 +338,54 @@ static void out_change(int dir) {
 
 static void learn_start(void);
 
+// filas de la pestaña CONTROLES: 4 opciones, una por control asignable, asistente y fábrica
+enum { C_JOG, C_SWAP, C_SENS, C_DECKSEL, C_FIRST };
+#define C_WIZARD (C_FIRST + NLEARN)
+#define C_RESET (C_WIZARD + 1)
+#define NCTL (C_RESET + 1)
+static int ctl_sel = 0, ctl_top = 0;
+static const char *FN_DESC[NLEARN] = {
+  "ARRIBA (perilla +)", "ABAJO (perilla -)", "IZQUIERDA (perilla <)", "DERECHA (perilla >)",
+  "A (play / pausa)", "B (cue)", "X (sync)", "Y (loop / tap)", "L1 (deck A)", "R1 (deck B)",
+  "L2 (frenar)", "R2 (empujar)", "SELECT (shift)", "START (menú)", "MENU (menú)",
+  "joystick izq. apretado", "joystick der. apretado", "amarillo izq. (deck A)", "amarillo der. (deck B)",
+  "joystick izq. (eje X)", "joystick der. (eje X)"};
+static const char *JOG_NAME[3] = {"joysticks", "L2 / R2", "joysticks + L2/R2"};
+static const char *DSEL_NAME[3] = {"botones amarillos", "L1 / R1", "amarillos + L1/R1"};
+
+static int assign_target;
+static double assign_t0;
+static void release_all(void);
+
+static void ctl_change(int dir, int activate) {
+  if (ctl_sel == C_JOG) jog_src = (jog_src + dir + 3) % 3;
+  else if (ctl_sel == C_SWAP) jog_swap = !jog_swap;
+  else if (ctl_sel == C_SENS) jog_sens = jog_sens + dir < 1 ? 1 : jog_sens + dir > 5 ? 5 : jog_sens + dir;
+  else if (ctl_sel == C_DECKSEL) deck_sel = (deck_sel + dir + 3) % 3;
+  else if (ctl_sel >= C_FIRST && ctl_sel < C_WIZARD) {
+    int t = ctl_sel - C_FIRST;
+    if (dir < 0 && !activate) {
+      learned[t].type = 0;
+      save_controls();
+      toast("%s: de fábrica", BT_NAME[t]);
+    } else {
+      assign_target = t;
+      assign_t0 = now_s;
+      release_all();
+    }
+  } else if (ctl_sel == C_WIZARD) {
+    if (activate || dir > 0) learn_start();
+  } else if (ctl_sel == C_RESET) {
+    if (activate || dir > 0) {
+      memset(learned, 0, sizeof learned);
+      have_learned = 0;
+      remove(ctl_path);
+      toast("controles de fábrica");
+    }
+  }
+  cfg_save();
+}
+
 static void set_change(int dir, int activate) {
   quit_armed = set_sel == S_QUIT ? quit_armed : 0;
   switch (set_sel) {
@@ -369,6 +428,16 @@ static void set_change(int dir, int activate) {
 static int learning = 0, learn_step = 0;
 static double learn_t0;
 static Bind learn_new[NLEARN];
+static int assign_target = -1;      // asignando un solo control desde CONTROLES
+static double assign_t0;
+static char monitor[160];           // último control físico detectado
+static double monitor_t;
+
+static void release_all(void) {
+  // al entrar o salir de los modos de captura nada queda "apretado"
+  for (int b = 0; b < NBT; b++) held[b] = 0;
+  E.deck[0].bend = E.deck[1].bend = 0;
+}
 
 static void learn_start(void) {
   learning = 1;
@@ -376,39 +445,67 @@ static void learn_start(void) {
   learn_t0 = now_s;
   memset(learn_new, 0, sizeof learn_new);
   menu_open = 0;
+  release_all();
 }
+
+static void learn_finish(void) {
+  memcpy(learned, learn_new, sizeof learned);
+  have_learned = 1;
+  save_controls();
+  learning = 0;
+  release_all();
+  toast("controles guardados");
+}
+
+static int same_bind(Bind a, Bind b) { return a.type == b.type && a.idx == b.idx && a.val == b.val; }
 
 static void learn_take(Bind b) {
   // no repetir un control ya usado
   for (int i = 0; i < learn_step; i++)
-    if (learn_new[i].type == b.type && learn_new[i].idx == b.idx && learn_new[i].val == b.val) return;
+    if (same_bind(learn_new[i], b)) return;
   learn_new[learn_step++] = b;
   learn_t0 = now_s;
-  if (learn_step >= NLEARN) {
-    memcpy(learned, learn_new, sizeof learned);
-    have_learned = 1;
-    save_controls();
-    learning = 0;
-    toast("controles guardados");
-  }
+  if (learn_step >= NLEARN) learn_finish();
+}
+
+static void assign_take(Bind b) {
+  int t = assign_target;
+  // un control físico solo puede hacer una cosa
+  for (int i = 0; i < NLEARN; i++)
+    if (i != t && same_bind(learned[i], b)) learned[i].type = 0;
+  learned[t] = b;
+  have_learned = 1;
+  save_controls();
+  assign_target = -1;
+  release_all();
+  toast("asignado: %s", BT_NAME[t]);
 }
 
 static void learn_tick(void) {
-  if (now_s - learn_t0 > 6) {
-    // este botón no existe en el mando: se salta
+  if (now_s - learn_t0 > 8) {
+    // este control no existe en el mando: se salta
     learn_new[learn_step++] = (Bind){0, 0, 0};
     learn_t0 = now_s;
-    if (learn_step >= NLEARN) {
-      memcpy(learned, learn_new, sizeof learned);
-      have_learned = 1;
-      save_controls();
-      learning = 0;
-      toast("controles guardados");
-    }
+    if (learn_step >= NLEARN) learn_finish();
+  }
+}
+
+static void describe_bind(Bind b, char *o, size_t n) {
+  switch (b.type) {
+  case 'K': snprintf(o, n, "tecla %s", SDL_GetScancodeName((SDL_Scancode)b.idx)); break;
+  case 'B': snprintf(o, n, "botón %d", b.idx); break;
+  case 'H':
+    snprintf(o, n, "cruz %d %s", b.idx,
+             b.val == SDL_HAT_UP ? "arriba" : b.val == SDL_HAT_DOWN ? "abajo" : b.val == SDL_HAT_LEFT ? "izq." : "der.");
+    break;
+  case 'A': snprintf(o, n, "eje %d %s", b.idx, b.val > 0 ? "+" : "-"); break;
+  case 'X': snprintf(o, n, "joystick eje %d", b.idx); break;
+  default: snprintf(o, n, "-"); break;
   }
 }
 
 // ---------------------------------------------------------------------------
+// acciones en la pantalla principal// ---------------------------------------------------------------------------
 // acciones en la pantalla principal
 // ---------------------------------------------------------------------------
 
@@ -648,14 +745,14 @@ static void press_main(int b) {
     return;
   }
   switch (b) {
-  case BT_F1: focus = 0; break;
-  case BT_F2: focus = 1; break;
-  case BT_L1: if (!shift) focus = 0; break;
+  case BT_F1: if (deck_sel != 1) focus = 0; break;
+  case BT_F2: if (deck_sel != 1) focus = 1; break;
+  case BT_L1: if (!shift && deck_sel != 0) focus = 0; break;
   case BT_R1:
     if (shift) {
       if (dk->track) grid_enter(focus);
       else toast("carga un tema en el deck %c primero", 'A' + focus);
-    } else {
+    } else if (deck_sel != 0) {
       focus = 1;
     }
     break;
@@ -763,24 +860,25 @@ static void hold_main(double dt) {
     int search = 0;
     if (k->track) {
       double sr = k->track->srate, mv = 0;  // segundos de audio a mover en este cuadro
-      if (d == focus && !shift && (held[BT_L2] || held[BT_R2])) {
+      if (jog_src != 0 && d == focus && !shift && (held[BT_L2] || held[BT_R2])) {
         int dir = held[BT_R2] ? 1 : -1;
         double t = now_s - held_since[dir > 0 ? BT_R2 : BT_L2];
         if (k->playing) bend += (float)(dir * (1.5 + 4.0 * fmin(1.0, t / 1.5)));
         else mv += dir * (0.25 + 6.0 * fmin(1.0, t / 2.0) * fmin(1.0, t / 2.0)) * dt;
       }
-      float x = stick_x(d);
+      int st = jog_swap ? 1 - d : d;  // qué joystick maneja este deck
+      float x = jog_src != 1 ? stick_x(st) : 0;
       if (x != 0) {
-        if (held[d ? BT_R3 : BT_L3]) {
-          // joystick apretado: búsqueda rápida (hasta 30 s de audio por segundo)
-          mv += x * 30.0 * dt;
+        if (held[st ? BT_R3 : BT_L3]) {
+          // joystick apretado: búsqueda rápida (sensibilidad 3: hasta 30 s de audio por segundo)
+          mv += x * 10.0 * jog_sens * dt;
           search = 1;
         } else if (k->playing) {
-          // joystick solo: empujón o freno, como tocar el plato (hasta ±12 %)
-          bend += x * 12.0f;
+          // joystick solo: empujón o freno, como tocar el plato (sensibilidad 3: hasta ±12 %)
+          bend += x * 4.0f * jog_sens;
         } else {
           // en pausa: mover despacio para buscar el golpe exacto
-          mv += x * 0.6 * dt;
+          mv += x * 0.2 * jog_sens * dt;
         }
       }
       if (mv != 0) {
@@ -828,6 +926,14 @@ static void press_menu(int b) {
   }
   if (menu_tab == TAB_LIB) {
     lib_press(b, focus);
+  } else if (menu_tab == TAB_CTL) {
+    switch (b) {
+    case BT_UP: ctl_sel = (ctl_sel + NCTL - 1) % NCTL; break;
+    case BT_DOWN: ctl_sel = (ctl_sel + 1) % NCTL; break;
+    case BT_LEFT: ctl_change(-1, 0); break;
+    case BT_RIGHT: ctl_change(1, 0); break;
+    case BT_A: ctl_change(1, 1); break;
+    }
   } else if (menu_tab == TAB_OUT) {
     switch (b) {
     case BT_UP: out_sel = (out_sel + NOUT - 1) % NOUT; break;
@@ -849,6 +955,14 @@ static void press_menu(int b) {
 }
 
 static void menu_hold(void) {
+  if (menu_tab == TAB_CTL) {
+    for (int b = BT_UP; b <= BT_DOWN; b++) {
+      if (!held[b] || now_s < next_repeat[b] || now_s - held_since[b] < 0.35) continue;
+      ctl_sel = (ctl_sel + (b == BT_UP ? NCTL - 1 : 1)) % NCTL;
+      next_repeat[b] = now_s + 0.08;
+    }
+    return;
+  }
   if (menu_tab != TAB_LIB) return;
   for (int b = BT_UP; b <= BT_DOWN; b++) {
     if (!held[b] || now_s < next_repeat[b]) continue;
@@ -885,6 +999,44 @@ static void draw_menu(void) {
 
   if (menu_tab == TAB_LIB) {
     lib_draw(focus);
+  } else if (menu_tab == TAB_CTL) {
+    const int rows = 21, y0 = 70, rh = 28;
+    if (ctl_sel < ctl_top) ctl_top = ctl_sel;
+    if (ctl_sel >= ctl_top + rows) ctl_top = ctl_sel - rows + 1;
+    for (int i = ctl_top; i < NCTL && i < ctl_top + rows; i++) {
+      int y = y0 + (i - ctl_top) * rh;
+      char lab[80], val[120];
+      SDL_Color vc = M_TEXT;
+      if (i == C_JOG) { snprintf(lab, sizeof lab, "TORNAMESA"); snprintf(val, sizeof val, "%s", JOG_NAME[jog_src]); }
+      else if (i == C_SWAP) { snprintf(lab, sizeof lab, "JOYSTICKS"); snprintf(val, sizeof val, jog_swap ? "izq = deck B, der = deck A" : "izq = deck A, der = deck B"); }
+      else if (i == C_SENS) { snprintf(lab, sizeof lab, "SENSIBILIDAD"); snprintf(val, sizeof val, "%d  (empujón hasta %d %%)", jog_sens, 4 * jog_sens); }
+      else if (i == C_DECKSEL) { snprintf(lab, sizeof lab, "ELEGIR DECK CON"); snprintf(val, sizeof val, "%s", DSEL_NAME[deck_sel]); }
+      else if (i < C_WIZARD) {
+        int t = i - C_FIRST;
+        snprintf(lab, sizeof lab, "%s", FN_DESC[t]);
+        if (learned[t].type) describe_bind(learned[t], val, sizeof val);
+        else { snprintf(val, sizeof val, pad ? "de fábrica (mando)" : "de fábrica"); vc = M_DIM; }
+      } else if (i == C_WIZARD) { snprintf(lab, sizeof lab, "ASISTENTE: TODOS"); snprintf(val, sizeof val, "pulsa >"); }
+      else { snprintf(lab, sizeof lab, "VOLVER A FÁBRICA"); snprintf(val, sizeof val, "pulsa >"); }
+      if (i == C_FIRST) ui_line(24, y - 6, SCREEN_W - 24, y - 6, M_SEL);
+      if (i == ctl_sel) ui_fill(24, y - 4, SCREEN_W - 48, rh - 2, M_SEL);
+      ui_text(40, y, 2, i == ctl_sel ? M_ACC : M_DIM, lab);
+      ui_text_clip(440, y, 2, vc, val, SCREEN_W - 480);
+    }
+    ui_fill(0, SCREEN_H - 82, SCREEN_W, 82, M_PANEL);
+    snprintf(b, sizeof b, "detectado: %s", monitor[0] && now_s - monitor_t < 6 ? monitor : "(toca cualquier control)");
+    ui_text_clip(24, SCREEN_H - 74, 2, M_ACC2, b, SCREEN_W - 48);
+    ui_text(24, SCREEN_H - 48, 2, M_TEXT, "^v elegir   <> cambiar   en un control: > asignar  < de fábrica");
+    ui_text(24, SCREEN_H - 24, 2, M_DIM, "START cerrar   L1/R1 pestaña");
+    if (assign_target >= 0) {
+      int w = 760, x0 = (SCREEN_W - w) / 2, yb = 300;
+      ui_fill(x0, yb, w, 140, M_PANEL);
+      ui_rect(x0, yb, w, 140, M_ACC);
+      ui_text(x0 + 24, yb + 20, 2, M_DIM, assign_target >= NBT ? "mueve a la derecha:" : "pulsa el control para:");
+      ui_text_clip(x0 + 24, yb + 52, 3, M_TEXT, FN_DESC[assign_target], w - 48);
+      snprintf(b, sizeof b, "(%d s para cancelar)", (int)(8 - (now_s - assign_t0)) + 1);
+      ui_text(x0 + 24, yb + 100, 2, M_DIM, b);
+    }
   } else if (menu_tab == TAB_OUT) {
     const char *chn[5] = {"automático", "2", "4", "6", "8"};
     int y = 76, rh = 40;
@@ -1000,7 +1152,64 @@ static void on_button(int b, int down) {
   }
 }
 
-static int axis_state[16];
+static int axis_state[16], axis_seen[16], axis_base[16];
+
+static void open_joy(int i) {
+  if (SDL_IsGameController(i)) {
+    pad = SDL_GameControllerOpen(i);
+    joy = pad ? SDL_GameControllerGetJoystick(pad) : NULL;
+  } else {
+    joy = SDL_JoystickOpen(i);
+    if (joy && !have_learned) learn_start();
+  }
+  if (!joy) return;
+  // valores de reposo de los ejes (los gatillos descansan en un extremo)
+  int n = SDL_JoystickNumAxes(joy);
+  for (int a = 0; a < n && a < 16; a++) {
+    int v = SDL_JoystickGetAxis(joy, a);
+    if (v != 0) {
+      axis_seen[a] = 1;
+      axis_base[a] = abs(v) > 25000 ? v : 0;
+    }
+  }
+}
+
+static int bind_is_learned(SDL_GameControllerButtonBind gb) {
+  if (gb.bindType == SDL_CONTROLLER_BINDTYPE_BUTTON) return find_learned('B', gb.value.button, 0) >= 0;
+  if (gb.bindType == SDL_CONTROLLER_BINDTYPE_HAT) return find_learned('H', gb.value.hat.hat, gb.value.hat.hat_mask) >= 0;
+  return 0;
+}
+
+// todo control físico pasa por aquí
+static void raw_input(Bind r, int down) {
+  if (down) {
+    char d[64];
+    describe_bind(r, d, sizeof d);
+    snprintf(monitor, sizeof monitor, "%s", d);
+    monitor_t = now_s;
+  }
+  if (learning) {
+    // lo que llega justo al abrir el asistente es el mismo botón que lo abrió
+    if (down && learn_step < NBT && now_s - learn_t0 > 0.3) learn_take(r);
+    return;
+  }
+  if (assign_target >= 0) {
+    if (down && assign_target < NBT && now_s - assign_t0 > 0.3) assign_take(r);
+    return;
+  }
+  int b = find_learned(r.type, r.idx, r.val);
+  if (b < 0) {
+    if (r.type == 'K') b = default_key((SDL_Scancode)r.idx);
+    else if (r.type == 'H' && !pad) b = r.val == SDL_HAT_UP ? BT_UP : r.val == SDL_HAT_DOWN ? BT_DOWN
+                                      : r.val == SDL_HAT_LEFT ? BT_LEFT : BT_RIGHT;
+    if (b >= 0 && b < NBT && learned[b].type && r.type != 'K') b = -1;
+  }
+  if (b >= 0) {
+    size_t l = strlen(monitor);
+    if (down && l + 16 < sizeof monitor) snprintf(monitor + l, sizeof monitor - l, "  ->  %s", BT_NAME[b]);
+    on_button(b, down);
+  }
+}
 static char *pending_shot;
 static void save_shot(const char *path);
 
@@ -1018,86 +1227,90 @@ static void handle_event(SDL_Event *ev) {
       pending_shot = strdup(p);
       break;
     }
-    if (learning) {
-      if (ev->type == SDL_KEYDOWN && learn_step < NBT) learn_take((Bind){'K', sc, 0});
-      break;
-    }
     {
       int dn = ev->type == SDL_KEYDOWN;
-      if (sc == SDL_SCANCODE_J) { kb_stick[0] = dn ? -0.6f : 0; break; }
-      if (sc == SDL_SCANCODE_L) { kb_stick[0] = dn ? 0.6f : 0; break; }
-      if (sc == SDL_SCANCODE_F) { kb_stick[1] = dn ? -0.6f : 0; break; }
-      if (sc == SDL_SCANCODE_H) { kb_stick[1] = dn ? 0.6f : 0; break; }
+      if (!learning && assign_target < 0) {
+        if (sc == SDL_SCANCODE_J) { kb_stick[0] = dn ? -0.6f : 0; break; }
+        if (sc == SDL_SCANCODE_L) { kb_stick[0] = dn ? 0.6f : 0; break; }
+        if (sc == SDL_SCANCODE_F) { kb_stick[1] = dn ? -0.6f : 0; break; }
+        if (sc == SDL_SCANCODE_H) { kb_stick[1] = dn ? 0.6f : 0; break; }
+      }
+      raw_input((Bind){'K', sc, 0}, dn);
     }
-    int b = have_learned ? find_learned('K', sc, 0) : -1;
-    if (b < 0) b = default_key(sc);
-    on_button(b, ev->type == SDL_KEYDOWN);
     break;
   }
   case SDL_JOYBUTTONDOWN: case SDL_JOYBUTTONUP:
-    if (learning) {
-      if (ev->type == SDL_JOYBUTTONDOWN && learn_step < NBT) learn_take((Bind){'B', ev->jbutton.button, 0});
-      break;
-    }
-    if (have_learned) on_button(find_learned('B', ev->jbutton.button, 0), ev->type == SDL_JOYBUTTONDOWN);
+    raw_input((Bind){'B', ev->jbutton.button, 0}, ev->type == SDL_JOYBUTTONDOWN);
     break;
   case SDL_JOYHATMOTION: {
-    int v = ev->jhat.value;
-    if (learning) {
-      if (v && learn_step < NBT) learn_take((Bind){'H', ev->jhat.hat, v});
-      break;
-    }
-    if (!have_learned && pad) break;
+    static int hat_prev[8];
+    int h = ev->jhat.hat & 7, v = ev->jhat.value;
     static const int dirs[4] = {SDL_HAT_UP, SDL_HAT_DOWN, SDL_HAT_LEFT, SDL_HAT_RIGHT};
     for (int i = 0; i < 4; i++) {
-      int b = have_learned ? find_learned('H', ev->jhat.hat, dirs[i]) : BT_UP + i;
-      on_button(b, (v & dirs[i]) != 0);
+      int was = (hat_prev[h] & dirs[i]) != 0, now = (v & dirs[i]) != 0;
+      if (was != now) raw_input((Bind){'H', ev->jhat.hat, dirs[i]}, now);
     }
+    hat_prev[h] = v;
     break;
   }
   case SDL_JOYAXISMOTION: {
     int a = ev->jaxis.axis, v = ev->jaxis.value;
     if (a >= 16) break;
-    int st = v > 16000 ? 1 : v < -16000 ? -1 : 0;
-    int prev = axis_state[a];
-    axis_state[a] = st;
-    if (learning) {
-      if (learn_step >= NBT) {
-        if (abs(v) > 20000) learn_take((Bind){'X', a, 0});  // eje analógico
-      } else if (st && st != prev) {
-        learn_take((Bind){'A', a, st});
-      }
+    if (!axis_seen[a]) {
+      // primer valor del eje: si está en un extremo es un gatillo en reposo
+      axis_seen[a] = 1;
+      if (abs(v) > 25000) axis_base[a] = v;
+    }
+    int d = v - axis_base[a];
+    if (learning && learn_step >= NBT) {
+      if (abs(d) > 20000 && now_s - learn_t0 > 0.3) learn_take((Bind){'X', a, 0});
       break;
     }
-    // un eje aprendido como joystick no se usa como botón
-    if (have_learned && ((learned[AX_L].type == 'X' && learned[AX_L].idx == a) ||
-                         (learned[AX_R].type == 'X' && learned[AX_R].idx == a)))
+    if (assign_target >= NBT) {
+      if (abs(d) > 20000 && now_s - assign_t0 > 0.3) assign_take((Bind){'X', a, 0});
       break;
-    if (!have_learned) break;
-    if (prev && prev != st) on_button(find_learned('A', a, prev), 0);
-    if (st && st != prev) on_button(find_learned('A', a, st), 1);
+    }
+    // un eje usado como joystick no es botón
+    if ((learned[AX_L].type == 'X' && learned[AX_L].idx == a) || (learned[AX_R].type == 'X' && learned[AX_R].idx == a))
+      break;
+    int prev = axis_state[a];
+    int st = prev;
+    if (d > 20000) st = 1;
+    else if (d < -20000) st = -1;
+    else if (abs(d) < 10000) st = 0;  // histéresis
+    if (st == prev) break;
+    axis_state[a] = st;
+    if (prev) raw_input((Bind){'A', a, prev}, 0);
+    if (st) raw_input((Bind){'A', a, st}, 1);
     break;
   }
-  case SDL_CONTROLLERBUTTONDOWN: case SDL_CONTROLLERBUTTONUP:
-    if (learning || have_learned) break;
-    on_button(pad_button(ev->cbutton.button), ev->type == SDL_CONTROLLERBUTTONDOWN);
+  case SDL_CONTROLLERBUTTONDOWN: case SDL_CONTROLLERBUTTONUP: {
+    if (learning || assign_target >= 0) break;
+    int b = pad_button(ev->cbutton.button);
+    if (b < 0 || learned[b].type) break;  // esa función tiene otro control asignado
+    // si el control físico de este botón está asignado a otra función, manda la asignación
+    SDL_GameControllerButtonBind gb = SDL_GameControllerGetBindForButton(pad, (SDL_GameControllerButton)ev->cbutton.button);
+    if (bind_is_learned(gb)) break;
+    on_button(b, ev->type == SDL_CONTROLLERBUTTONDOWN);
     break;
-  case SDL_CONTROLLERAXISMOTION:
-    if (learning || have_learned) break;
-    if (ev->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT) on_button(BT_L2, ev->caxis.value > 12000);
-    if (ev->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) on_button(BT_R2, ev->caxis.value > 12000);
-    break;
-  case SDL_JOYDEVICEADDED:
-    if (!joy) {
-      int i = ev->jdevice.which;
-      if (SDL_IsGameController(i)) {
-        pad = SDL_GameControllerOpen(i);
-        joy = pad ? SDL_GameControllerGetJoystick(pad) : NULL;
-      } else {
-        joy = SDL_JoystickOpen(i);
-        if (joy && !have_learned) learn_start();
-      }
+  }
+  case SDL_CONTROLLERAXISMOTION: {
+    if (learning || assign_target >= 0) break;
+    int ax = ev->caxis.axis;
+    int b = ax == SDL_CONTROLLER_AXIS_TRIGGERLEFT ? BT_L2 : ax == SDL_CONTROLLER_AXIS_TRIGGERRIGHT ? BT_R2 : -1;
+    if (b < 0 || learned[b].type) break;
+    SDL_GameControllerButtonBind gb = SDL_GameControllerGetBindForAxis(pad, (SDL_GameControllerAxis)ax);
+    if (gb.bindType == SDL_CONTROLLER_BINDTYPE_AXIS) {
+      int ra = gb.value.axis;
+      if ((ra < 16 && axis_state[ra] && find_learned('A', ra, axis_state[ra]) >= 0)) break;
+    } else if (bind_is_learned(gb)) {
+      break;
     }
+    on_button(b, ev->caxis.value > 12000);
+    break;
+  }
+  case SDL_JOYDEVICEADDED:
+    if (!joy) open_joy(ev->jdevice.which);
     break;
   case SDL_AUDIODEVICEADDED: case SDL_AUDIODEVICEREMOVED:
     if (!ev->adevice.iscapture) scan_devices();
@@ -1213,15 +1426,7 @@ int main(int argc, char **argv) {
   scan_devices();
   engine_open_all();
 
-  for (int i = 0; i < SDL_NumJoysticks() && !joy; i++) {
-    if (SDL_IsGameController(i)) {
-      pad = SDL_GameControllerOpen(i);
-      joy = pad ? SDL_GameControllerGetJoystick(pad) : NULL;
-    } else {
-      joy = SDL_JoystickOpen(i);
-      if (joy && !have_learned) learn_start();
-    }
-  }
+  for (int i = 0; i < SDL_NumJoysticks() && !joy; i++) open_joy(i);
 
   if (load_a) deck_load_async(0, load_a, NULL);
   if (load_b) deck_load_async(1, load_b, NULL);
@@ -1258,6 +1463,10 @@ int main(int argc, char **argv) {
 
     engine_lock();
     if (learning || menu_open) E.deck[0].bend = E.deck[1].bend = 0;
+    if (assign_target >= 0 && now_s - assign_t0 > 8) {
+      assign_target = -1;
+      toast("asignación cancelada");
+    }
     if (learning) learn_tick();
     else if (menu_open) menu_hold();
     else hold_main(dt);
