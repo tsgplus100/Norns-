@@ -1,0 +1,93 @@
+# TORNA
+
+Reproductor de DJ de dos decks para la **Trimui Brick** con **Knulli**.
+
+- Carga archivos **WAV** y **MP3**.
+- Detecta el **BPM** y la rejilla de golpes, con forma de onda ampliada y vista general.
+- **SYNC**: iguala el tempo y la fase con el otro deck, y mantiene la fase alineada mientras los dos suenan.
+- **Ruteo por deck**: cada deck elige su salida y sus canales, así cada uno entra a un canal distinto de tu mixer.
+- EQ de 3 bandas con corte total, filtro de una perilla (pasa bajos/pasa altos), gain, pitch (±8/16/50 %),
+  loops de 1/8 a 32 golpes, CUE estilo CDJ, nudge, salto por golpes y crossfader.
+
+## Instalación (Knulli)
+
+1. Copia el contenido de `torna-knulli.zip` en la tarjeta, en `/userdata/roms/ports/`:
+   ```
+   /userdata/roms/ports/Torna.sh
+   /userdata/roms/ports/torna/torna-aarch64
+   ```
+2. Pon tu música en `/userdata/music` (o en cualquier carpeta: en la biblioteca, SELECT la guarda como carpeta de música).
+3. En EmulationStation: **Ports > Torna** (actualiza la lista de juegos si no aparece).
+
+La configuración se guarda en `torna/torna.cfg` y el registro de errores en `torna/torna.log`.
+
+## Ruteo de salidas (START > SALIDAS)
+
+| Preset | Qué hace | Cómo conectar |
+|---|---|---|
+| mezcla interna | A y B a 1-2, mezcla el crossfader de TORNA | jack o USB a un canal estéreo |
+| jack: A izq / B der | A en mono por el canal izquierdo, B en mono por el derecho | jack de audífonos → cable en Y (3.5 mm estéreo a 2 mono) → dos canales del mixer |
+| USB 4 canales | A en 1-2, B en 3-4 | USB-C (OTG) a una interfaz o mixer USB con 4 o más salidas |
+| dos salidas | A por la salida 1, B por la salida 2 | p. ej. A por el jack y B por USB |
+
+También puedes elegir cada cosa a mano: la salida de cada deck (S1/S2) y sus canales
+(1-2, 3-4, 5-6, 7-8, o 1/2/3/4 en mono). Cuando los dos decks comparten salida y canales,
+el crossfader de TORNA mezcla; si van separados, mezclas en tu mixer.
+
+**Si en la salida aparecen solo 2 canales con una interfaz de 4:**
+- El lanzador pone las tarjetas USB en el perfil `pro-audio` de PipeWire, que muestra todos los canales.
+  Conecta la interfaz **antes** de abrir TORNA, o pulsa X en la pestaña SALIDAS para buscar de nuevo.
+- En S1 canales elige `4` en vez de `automático`.
+- Si aun así falla, edita `Torna.sh` y quita el `#` de `export SDL_AUDIODRIVER=alsa`.
+
+**Sobre el mixer de Teenage Engineering:** que funcione por USB depende de cuántos canales
+de reproducción acepte el mixer por USB. Si solo acepta estéreo, usa el preset
+**jack: A izq / B der**, o **dos salidas** (un deck por el jack y el otro por USB).
+
+## Controles
+
+| Botón | Acción |
+|---|---|
+| A | play / pausa |
+| B | CUE: sonando → vuelve al cue; en pausa → marca el cue y suena mientras lo mantienes |
+| X | SYNC on/off (el otro deck pasa a ser el maestro) |
+| Y | loop on/off (con la longitud de la perilla LOOP) |
+| L1 / R1 | elegir deck A / B |
+| izquierda / derecha | elegir perilla |
+| arriba / abajo | girar la perilla (mantén para ir más rápido) |
+| L2 / R2 | sonando: nudge (frenar/empujar); en pausa: buscar hacia atrás/adelante |
+| START | menú: BIBLIOTECA / SALIDAS / AJUSTES (L1/R1 cambian la pestaña) |
+
+Con **SELECT** mantenido:
+
+| Botón | Acción |
+|---|---|
+| izquierda / derecha | crossfader |
+| arriba / abajo | volumen master |
+| L2 / R2 | saltar hacia atrás / adelante (longitud del loop, mínimo 1 golpe) |
+| X / Y | BPM ÷2 / ×2 (si la detección salió al doble o a la mitad) |
+| B | poner un golpe de la rejilla en la posición actual |
+| A | vista de dos decks / un deck grande |
+
+En la biblioteca: A carga en el deck elegido, X en el A, Y en el B, izquierda sube de carpeta.
+Un deck que está sonando no se puede cargar (para no cortar la mezcla).
+
+Si los botones no corresponden (cada firmware los numera distinto):
+**START > AJUSTES > APRENDER BOTONES**, y pulsa cada botón que te pida. Se guardan en
+`torna/controles.cfg`; borra ese archivo para volver a los de fábrica.
+
+## Compilar
+
+```
+make            # versión para PC (Linux, necesita libsdl2-dev), para probar
+make brick      # binario aarch64 para la Brick (usa zig: pip install ziglang)
+make package    # dist/torna-knulli.zip
+```
+
+En el PC: flechas, A/B/X/Y, Q/W = L1/R1, 1/2 = L2/R2, Shift = SELECT, Enter = START.
+Opciones de prueba: `./torna --window --load-a pista.wav --load-b otra.mp3 --play --sync`.
+
+## Código de terceros
+
+- [dr_mp3 y dr_wav](https://github.com/mackron/dr_libs) de David Reid: dominio público / MIT-0.
+- [font8x8](https://github.com/dhepper/font8x8) de Daniel Hepper: dominio público.
