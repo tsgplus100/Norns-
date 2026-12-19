@@ -1,5 +1,6 @@
 /* GRANUBRICK: motor granular / timestretch con efectos, 3 LFO y matriz de modulación */
 #include "engine.h"
+#include "fx.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +18,9 @@ static const char *const L_PATH[MP_COUNT] = {"PÉNDULO", "CÍRCULO", "OCHO", "ES
 static const char *const L_JOY[] = {"DIRECTO", "RETENER"};
 static const char *const L_PAGES[] = {"L2/R2", "L1/R1"};
 static const char *const L_SLOT[] = {"OFF", "1", "2", "3", "4", "5", "6", "7", "8"};
+static const char *const L_CHORD[] = {"UNÍSONO", "OCTAVAS", "QUINTAS", "MAYOR", "MENOR", "SUS4", "SÉPTIMA",
+                                      "CLUSTER", "ARMÓNICOS"};
+static const char *const L_FXPOS[] = {"GRANOS", "ENTRADA", "SALIDA"};
 
 #define LIN CURVE_LIN
 #define EXP CURVE_EXP
@@ -64,6 +68,28 @@ const GbParamInfo GB_PARAMS[P_COUNT] = {
   [P_CRUSH]      = { "CRUSH",         "crush",       "%",   0,      100,    0,     5,     LIN, 0, 0 },
   [P_CRUSH_AMT]  = { "CRUSH INTENS.", "crush_amt",   "%",   0,      100,    50,    5,     LIN, 0, 0 },
   [P_DRIVE]      = { "SATURACIÓN",    "drive",       "%",   0,      100,    0,     2,     LIN, 0, 0 },
+  [P_ROB_MIX]    = { "ROBOT",         "rob_mix",     "%",   0,      100,    0,     1,     LIN, 0, 0 },
+  [P_ROB_HZ]     = { "TONO ROBOT",    "rob_hz",      "Hz",  30,     800,    110,   0.01f, EXP, 0, 0 },
+  [P_ROB_CHAOS]  = { "CAOS",          "rob_caos",    "%",   0,      100,    0,     2,     LIN, 0, 0 },
+  [P_ROB_FORM]   = { "FORMANTE",      "rob_form",    "st",  -12,    12,     0,     0.5f,  LIN, 0, 0 },
+  [P_RING_HZ]    = { "ANILLO HZ",     "ring_hz",     "Hz",  1,      3000,   80,    0.01f, EXP, 0, 0 },
+  [P_RING_MIX]   = { "ANILLO",        "ring_mix",    "%",   0,      100,    0,     1,     LIN, 0, 0 },
+  [P_DECIM]      = { "DIEZMAR",       "decim",       "%",   0,      100,    0,     1,     LIN, 0, 0 },
+  [P_SP_MIX]     = { "ESPECTRAL",     "sp_mix",      "%",   0,      100,    0,     1,     LIN, 0, 0 },
+  [P_SP_FREEZE]  = { "CONGELAR",      "sp_freeze",   "%",   0,      100,    0,     1,     LIN, 0, 0 },
+  [P_SP_BLUR]    = { "DIFUMINAR",     "sp_blur",     "%",   0,      100,    0,     1,     LIN, 0, 0 },
+  [P_SP_SHIFT]   = { "DESPLAZAR",     "sp_shift",    "Hz",  -2000,  2000,   0,     10,    LIN, 0, 0 },
+  [P_SP_STRETCH] = { "ESTIRAR",       "sp_stretch",  "bi",  -100,   100,    0,     2,     LIN, 0, 0 },
+  [P_SP_GATE]    = { "LIMPIAR",       "sp_gate",     "%",   0,      100,    0,     1,     LIN, 0, 0 },
+  [P_SP_TILT]    = { "INCLINAR",      "sp_tilt",     "dB",  -12,    12,     0,     0.5f,  LIN, 0, 0 },
+  [P_FX_POS]     = { "POSICIÓN FX",   "fx_pos",      "",    0,      2,      0,     1,     ENU, 0, L_FXPOS },
+  [P_RES_MIX]    = { "RESONADOR",     "res_mix",     "%",   0,      100,    0,     1,     LIN, 0, 0 },
+  [P_RES_HZ]     = { "NOTA",          "res_hz",      "Hz",  30,     2000,   220,   0.01f, EXP, 0, 0 },
+  [P_RES_CHORD]  = { "ACORDE",        "res_chord",   "",    0,      8,      0,     1,     ENU, 0, L_CHORD },
+  [P_RES_FB]     = { "FEEDBACK",      "res_fb",      "bi",  -99,    99,     85,    1,     LIN, 0, 0 },
+  [P_RES_DAMP]   = { "AMORTIG.",      "res_damp",    "Hz",  300,    20000,  6000,  0.01f, EXP, 0, 0 },
+  [P_RES_SPREAD] = { "ABRIR",         "res_spread",  "ct",  0,      50,     6,     1,     LIN, 0, 0 },
+  [P_RES_DRIVE]  = { "EXCITAR",       "res_drive",   "%",   0,      100,    0,     2,     LIN, 0, 0 },
   [P_MIX]        = { "DRY/WET",       "mix",         "%",   0,      100,    100,   1,     LIN, 0, 0 },
   [P_FEEDBACK]   = { "FEEDBACK",      "fb",          "%",   0,      95,     0,     1,     LIN, 0, 0 },
   [P_CUTOFF]     = { "CORTE",         "cutoff",      "Hz",  40,     20000,  20000, 0.01f, EXP, 0, 0 },
@@ -270,6 +296,8 @@ void gb_format_value(int id, float v, char *buf, int len) {
   if (id == P_BASS_MONO && v <= 20.5f) { snprintf(buf, len, "OFF"); return; }
   if (id == P_GATE && v <= -79.5f) { snprintf(buf, len, "OFF"); return; }
   if (id == P_DRIFT && v <= 0.f) { snprintf(buf, len, "OFF"); return; }
+  if (id == P_SP_SHIFT) { snprintf(buf, len, "%+.0f Hz", v); return; }
+  if (id == P_SP_TILT) { snprintf(buf, len, "%+.1f dB/oct", v); return; }
   if (!strcmp(u, "ms")) {
     if (v >= 1000.f) snprintf(buf, len, "%.2f s", v / 1000.f);
     else snprintf(buf, len, "%.0f ms", v);
@@ -318,7 +346,8 @@ int gb_init(GbEngine *e) {
   e->rec_r = calloc(GB_LOOP_MAX, sizeof(float));
   e->dly_l = calloc(GB_DLY_MAX, sizeof(float));
   e->dly_r = calloc(GB_DLY_MAX, sizeof(float));
-  if (!e->ring_l || !e->ring_r || !e->loop_l || !e->loop_r || !e->rec_l || !e->rec_r || !e->dly_l || !e->dly_r) return -1;
+  e->fx = fx_new();
+  if (!e->ring_l || !e->ring_r || !e->loop_l || !e->loop_r || !e->rec_l || !e->rec_r || !e->dly_l || !e->dly_r || !e->fx) return -1;
   for (int i = 0; i < GB_REV_LINES; i++) {
     e->rev_len[i] = REV_LENS[i];
     e->rev_buf[i] = calloc(REV_LENS[i] + 64, sizeof(float));
@@ -349,6 +378,7 @@ void gb_free(GbEngine *e) {
   free(e->loop_l); free(e->loop_r);
   free(e->rec_l); free(e->rec_r);
   free(e->dly_l); free(e->dly_r);
+  fx_free(e->fx);
   for (int i = 0; i < GB_REV_LINES; i++) free(e->rev_buf[i]);
   memset(e, 0, sizeof *e);
 }
@@ -852,6 +882,22 @@ static void process_chunk(GbEngine *e, const float *in, float *out, int n) {
   int gate = m[P_GATE] > -79.5f;
   float env_a = 1.f - expf(-1.f / (0.005f * GB_SR)), env_r = 1.f - expf(-1.f / (0.2f * GB_SR));
 
+  /* efectos de timbre */
+  GbFxParams fp;
+  fp.rob_mix = m[P_ROB_MIX] / 100.f; fp.rob_hz = m[P_ROB_HZ]; fp.rob_chaos = m[P_ROB_CHAOS] / 100.f;
+  fp.rob_form = m[P_ROB_FORM]; fp.ring_hz = m[P_RING_HZ]; fp.ring_mix = m[P_RING_MIX] / 100.f;
+  fp.decim = m[P_DECIM] / 100.f;
+  fp.sp_mix = m[P_SP_MIX] / 100.f; fp.sp_freeze = m[P_SP_FREEZE] / 100.f; fp.sp_blur = m[P_SP_BLUR] / 100.f;
+  fp.sp_shift = m[P_SP_SHIFT]; fp.sp_stretch = m[P_SP_STRETCH] / 100.f; fp.sp_gate = m[P_SP_GATE] / 100.f;
+  fp.sp_tilt = m[P_SP_TILT];
+  fp.res_mix = m[P_RES_MIX] / 100.f; fp.res_hz = m[P_RES_HZ]; fp.res_fb = m[P_RES_FB] / 100.f;
+  fp.res_damp = m[P_RES_DAMP]; fp.res_spread = m[P_RES_SPREAD]; fp.res_drive = m[P_RES_DRIVE] / 100.f;
+  fp.res_chord = (int)m[P_RES_CHORD];
+  int fx_want = fp.rob_mix > 0.f || fp.ring_mix > 0.f || fp.decim > 0.f || fp.sp_mix > 0.f || fp.res_mix > 0.f;
+  if (fx_want) e->fx_hold = GB_SR / 4; /* 250 ms de cola al apagarlos */
+  int fx_on = e->fx_hold > 0, fxpos = (int)m[P_FX_POS];
+  if (fx_on) { fx_set(e->fx, &fp); if (!fx_want) e->fx_hold -= n; }
+
   float inpk = e->in_peak, outpk = e->out_peak;
   int active = 0;
 
@@ -863,6 +909,7 @@ static void process_chunk(GbEngine *e, const float *in, float *out, int n) {
     e->dly_mix_s += (dmix_t - e->dly_mix_s) * sm;
     float il = in ? in[2 * s] * e->ingain_s : 0.f;
     float ir = in ? in[2 * s + 1] * e->ingain_s : 0.f;
+    if (fx_on && fxpos == 1) fx_tick(e->fx, &il, &ir);
     float ia = fabsf(il) > fabsf(ir) ? fabsf(il) : fabsf(ir);
     if (ia > inpk) inpk = ia;
     e->env += (ia - e->env) * (ia > e->env ? env_a : env_r);
@@ -953,6 +1000,7 @@ static void process_chunk(GbEngine *e, const float *in, float *out, int n) {
       wl = softclip(wl * dg) * dnorm;
       wr = softclip(wr * dg) * dnorm;
     }
+    if (fx_on && fxpos == 0) fx_tick(e->fx, &wl, &wr);
 
     /* estéreo: ancho (M/S), graves en mono, rotación */
     {
@@ -1085,8 +1133,10 @@ static void process_chunk(GbEngine *e, const float *in, float *out, int n) {
     }
 
     float mx = e->mix_s;
-    float ol = softclip((il * (1.f - mx) + wl * mx) * e->vol_s);
-    float orr = softclip((ir * (1.f - mx) + wr * mx) * e->vol_s);
+    float pl = il * (1.f - mx) + wl * mx, pr = ir * (1.f - mx) + wr * mx;
+    if (fx_on && fxpos == 2) fx_tick(e->fx, &pl, &pr);
+    float ol = softclip(pl * e->vol_s);
+    float orr = softclip(pr * e->vol_s);
     out[2 * s] = ol;
     out[2 * s + 1] = orr;
     float oa = fabsf(ol) > fabsf(orr) ? fabsf(ol) : fabsf(orr);

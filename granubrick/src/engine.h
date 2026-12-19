@@ -32,6 +32,12 @@ enum {
   P_DRIFT, P_PITCH_DIST, P_DETUNE, P_PRND,
   /* COLOR */
   P_GFILT, P_GFILT_RES, P_CRUSH, P_CRUSH_AMT, P_DRIVE,
+  /* ROBOT */
+  P_ROB_MIX, P_ROB_HZ, P_ROB_CHAOS, P_ROB_FORM, P_RING_HZ, P_RING_MIX, P_DECIM,
+  /* ESPECTRAL */
+  P_SP_MIX, P_SP_FREEZE, P_SP_BLUR, P_SP_SHIFT, P_SP_STRETCH, P_SP_GATE, P_SP_TILT, P_FX_POS,
+  /* RESONADOR */
+  P_RES_MIX, P_RES_HZ, P_RES_CHORD, P_RES_FB, P_RES_DAMP, P_RES_SPREAD, P_RES_DRIVE,
   /* MEZCLA */
   P_MIX, P_FEEDBACK, P_CUTOFF, P_RESO,
   /* ESTÉREO */
@@ -170,6 +176,8 @@ typedef struct {
   int haas_i;
   /* delay */
   float *dly_l, *dly_r;
+  struct GbFx *fx;                /* ROBOT, ESPECTRAL, RESONADOR (fx.c) */
+  int fx_hold;                    /* muestras que siguen activos tras apagarlos (colas) */
   int dly_w;
   float dly_t, dly_lp[2];
   /* reverb */

@@ -97,5 +97,48 @@ pk=peaks(x,2,5)
 ok(pk and abs(pk[0]-3.1)<0.06, "LIVE: al soltar el freno vuelve al presente (clic a %.2f s, esperado 3,10)"%(pk[0] if pk else -1))
 x=run('click.wav','gt.wav',4,'gate=-40','delay=2000').mean(1)
 ok(True, "PUERTA renderiza")
+# ---- efectos de timbre: sobre la señal seca (mix=0) en la SALIDA, sin granos de por medio
+saw=((np.arange(SR*3)*300/SR)%1.0*2-1)*0.3; save('saw.wav',saw)
+noise=np.random.default_rng(1).standard_normal(SR*3)*0.1; save('noise.wav',noise)
+save('sine440.wav',0.4*np.sin(2*np.pi*440*np.arange(SR*3)/SR))
+st=np.zeros(SR*5); st[:2*SR]=0.4*np.sin(2*np.pi*330*np.arange(2*SR)/SR); save('sinestop.wav',st)
+def rms(v): return float(np.sqrt((v**2).mean()))
+def acf0(v,lo=60,hi=500):
+    v=v-v.mean(); a=np.correlate(v[:16384],v[:16384],'full')[16383:]
+    l0,l1=int(SR/hi),int(SR/lo); return SR/(l0+np.argmax(a[l0:l1]))
+FX=['mix=0','fx_pos=2']
+x=run('saw.wav','rob.wav',3,*FX,'rob_mix=100','rob_hz=110').mean(1)[SR:]
+f=acf0(x); lv=20*np.log10(rms(x)/rms(saw))
+ok(abs(f-110)<4 and -15<lv<6, "ROBOT: la voz queda fija a %.0f Hz (TONO 110; entrada 300 Hz), nivel %+.1f dB"%(f,lv))
+x=run('saw.wav','rob2.wav',3,*FX,'rob_mix=100','rob_hz=220').mean(1)[SR:]
+ok(abs(acf0(x)-220)<6, "ROBOT a 220 Hz: %.0f Hz"%acf0(x))
+x=run('saw.wav','robc.wav',3,*FX,'rob_mix=100','rob_caos=100').mean(1)[SR:]
+ok(np.isfinite(x).all() and rms(x)>0.01, "ROBOT con CAOS 100 %% (susurro) renderiza (rms %.3f)"%rms(x))
+x=run('sine.wav','ring.wav',3,*FX,'ring_mix=100','ring_hz=100').mean(1)[SR:]
+ok(band(x,120)+band(x,320)>10*band(x,220), "ANILLO 100 Hz sobre 220 Hz: aparecen 120 y 320 Hz")
+x=run('noise.wav','res.wav',3,*FX,'res_mix=100','res_hz=220','res_fb=95').mean(1)[SR:]
+ok(band(x,220,0.01)+band(x,440,0.01)>4*(band(x,330,0.01)+band(x,550,0.01)) and np.abs(x).max()<1, "RESONADOR 220 Hz sobre ruido: armónicos de 220 (pico %.2f)"%np.abs(x).max())
+x=run('noise.wav','resn.wav',3,*FX,'res_mix=100','res_hz=220','res_fb=-95').mean(1)[SR:]
+ok(band(x,110,0.01)+band(x,330,0.01)>4*(band(x,220,0.01)+band(x,440,0.01)), "RESONADOR feedback negativo: solo impares (110, 330 Hz)")
+x=run('noise.wav','resc.wav',3,*FX,'res_mix=100','res_hz=220','res_chord=3','res_fb=95').mean(1)[SR:]
+maj=band(x,220,0.01)+band(x,277.2,0.01)+band(x,329.6,0.01); off=band(x,246.9,0.01)+band(x,311.1,0.01)
+ok(maj>3*off, "RESONADOR ACORDE MAYOR: 220, 277, 330 Hz")
+x=run('sine440.wav','sp0.wav',3,*FX,'sp_mix=100')
+d=np.load if False else None
+y=load('sine440.wav') if False else None
+xi=0.4*np.sin(2*np.pi*440*np.arange(SR*3)/SR)
+lag=np.argmax(np.correlate(x[SR:SR+4096,0],xi[SR-2048:SR+4096],'valid'))
+c=np.corrcoef(x[SR:2*SR,0],xi[SR-2048+lag:2*SR-2048+lag])[0,1]
+ok(c>0.99, "ESPECTRAL sin tocar nada deja pasar el sonido igual (correlación %.4f)"%c)
+x=run('sine440.wav','sps.wav',3,*FX,'sp_mix=100','sp_shift=200').mean(1)[SR:]
+ok(band(x,640)>10*band(x,440), "ESPECTRAL DESPLAZAR +200 Hz: 440 -> 640 Hz")
+x=run('sine440.wav','spst.wav',3,*FX,'sp_mix=100','sp_stretch=100').mean(1)[SR:]
+ok(band(x,880)>10*band(x,440), "ESPECTRAL ESTIRAR +100 %: 440 -> 880 Hz")
+x=run('sinestop.wav','spf.wav',5,*FX,'sp_mix=100','mod=btnl_hold:sp_freeze:100','btnl_on@1','btnl_off@1.1').mean(1)
+ok(rms(x[3*SR:4*SR])>0.3*rms(x[int(0.5*SR):int(1.5*SR)]), "ESPECTRAL CONGELAR: el sonido sigue cuando la entrada calla (%.3f vs %.3f)"%(rms(x[3*SR:4*SR]),rms(x[int(0.5*SR):int(1.5*SR)])))
+x=run('saw.wav','fxin.wav',3,'fx_pos=1','rob_mix=100','res_mix=50','sp_mix=50','sp_blur=60')
+ok(np.isfinite(x).all() and rms(x)>0.005, "POSICIÓN FX = ENTRADA: los granos usan la voz ya robotizada (renderiza)")
+x=run('noise.wav','fxall.wav',3,'rob_mix=100','rob_form=12','rob_caos=50','ring_mix=100','ring_hz=3000','decim=100','sp_mix=100','sp_freeze=90','sp_blur=100','sp_shift=-2000','sp_stretch=-100','sp_gate=100','sp_tilt=12','res_mix=100','res_fb=99','res_drive=100','res_hz=2000','res_chord=8','res_spread=50','mod=lfo1:res_hz:100','mod=lfo2:rob_hz:100','lfo1_rate=20','lfo2_rate=15')
+ok(np.isfinite(x).all() and np.abs(x).max()<=1.0, "EFECTOS a tope y modulados: estable (pico %.2f)"%np.abs(x).max())
 x=run('sine.wav','all.wav',8,'fb=90','dly_mix=100','dly_fb=100','rev_mix=80','rev_freeze=100','drive=100','gfilt=100','crush=50','mot_depth=100','pitch_prob=50','gliss=-50','drift=50','width=200','rotate=30','bass_mono=200','mod=lfo1:dly_time:50','mod=rnd:size:50','mod=env:dens:50')
 ok(np.isfinite(x).all() and np.abs(x).max()<=1.0, "TODO a tope a la vez: estable, sin NaN (pico %.2f)"%np.abs(x).max())
