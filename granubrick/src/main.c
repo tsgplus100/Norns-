@@ -68,14 +68,47 @@ static char g_status[160] = "";
 static float g_joy2[4];             /* 2.ª capa de los joysticks (ver update_joys) */
 static int g_layer[2], g_start_used;
 static char g_auto_drv[32];
-/* botón de cada 2.ª capa: 0 = por defecto (START izq., SELECT der.), 1 = botón crudo de
- * mando (joy N), 2 = tecla. se aprende en la página BOTONES */
-static int g_lbind_kind[2], g_lbind_val[2], g_learn = -1;
+/* botones asignables (página BOTONES y CAPAS). tipo: 0 = sin asignar (en las capas: START /
+ * SELECT), 1 = botón crudo de mando (joy N), 2 = tecla, 3 = botón de mando SDL (A B X Y ...) */
+enum { B_FREEZE, B_INFO, B_BACK, B_REC, B_GRAB, B_MODE, B_RECOUT, B_LAYER_L, B_LAYER_R, NBIND };
+static const char *BIND_NAME[NBIND] = {"FREEZE", "INFO", "VOLVER", "GRABAR BUCLE", "ATRAPAR > STRETCH",
+                                       "MODO LIVE/STRETCH", "GRABAR SALIDA", "CAPA 2 STICK IZQ", "CAPA 2 STICK DER"};
+static const char *BIND_SHORT[NBIND] = {"freeze", "info", "volver", "grabar", "atrapar", "modo", "rec out", "", ""};
+static const char *BIND_KEY[NBIND] = {"freeze", "info", "volver", "grabar", "atrapar", "modo", "grabar_salida",
+                                      "capa_izq", "capa_der"};
+static int g_bk[NBIND], g_bv[NBIND], g_learn = -1;
 static Uint32 g_learn_eat;
-static int lbind_match(int kind, int val) {
-  for (int s = 0; s < 2; s++) if (g_lbind_kind[s] == kind && g_lbind_val[s] == val) return s;
+static void bind_default(int i, int *k, int *v) {
+  static const int dk[NBIND] = {3, 3, 3, 3, 0, 0, 0, 0, 0};
+  static const int dv[NBIND] = {SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_B,
+                                SDL_CONTROLLER_BUTTON_Y, 0, 0, 0, 0, 0};
+  *k = dk[i];
+  *v = dv[i];
+}
+static void bind_reset_all(void) {
+  for (int i = 0; i < NBIND; i++) bind_default(i, &g_bk[i], &g_bv[i]);
+}
+static int bind_match(int kind, int val) {
+  if (!kind) return -1;
+  for (int i = 0; i < NBIND; i++)
+    if (g_bk[i] == kind && g_bv[i] == val) return i;
   return -1;
-}          /* el sistema de audio que SDL eligió solo al arrancar */
+}
+static const char *ctl_btn_name(int b) {
+  static const char *n[] = {"A", "B", "X", "Y", "SELECT", "MENU", "START", "L3", "R3", "L1", "R1",
+                            "ARRIBA", "ABAJO", "IZQ.", "DER.", "MISC", "P1", "P2", "P3", "P4", "TOUCH"};
+  return b >= 0 && b < (int)(sizeof n / sizeof n[0]) ? n[b] : "?";
+}
+/* nombre del botón asignado; corto = para la línea de ayuda */
+static void bind_str(int i, char *o, int on, int corto) {
+  switch (g_bk[i]) {
+  case 1: snprintf(o, on, corto ? "b%d" : "botón %d", g_bv[i]); break;
+  case 2: snprintf(o, on, corto ? "%.10s" : "tecla %.20s", SDL_GetKeyName(g_bv[i])); break;
+  case 3: snprintf(o, on, "%s", ctl_btn_name(g_bv[i])); break;
+  default: snprintf(o, on, "%s", i == B_LAYER_L ? "START" : i == B_LAYER_R ? "SELECT" : "-");
+  }
+}
+          /* el sistema de audio que SDL eligió solo al arrancar */
 
 /* "ocupada": PipeWire suelta la tarjeta unos segundos después de dejar de usarla */
 static int is_busy(const char *e) { return e && (strstr(e, "busy") || strstr(e, "Busy")); }
@@ -831,14 +864,19 @@ static int read_settings(const char *path, float *p, float (*mod)[P_COUNT], int 
     }
     if (sys) {
       if (!strcmp(k, "source")) { snprintf(g_saved_src, sizeof g_saved_src, "%s", v); continue; }
-      if (!strcmp(k, "capa_izq") || !strcmp(k, "capa_der")) {
-        int sd = k[5] == 'd', val;
-        char kind[16];
-        if (sscanf(v, "%15s %d", kind, &val) == 2) {
-          g_lbind_kind[sd] = !strcmp(kind, "joy") ? 1 : !strcmp(kind, "tecla") ? 2 : 0;
-          g_lbind_val[sd] = val;
+      {
+        int bi = -1;
+        for (int i = 0; i < NBIND; i++)
+          if (!strcmp(k, BIND_KEY[i]) || (!strncmp(k, "boton_", 6) && !strcmp(k + 6, BIND_KEY[i]))) bi = i;
+        if (bi >= 0) {
+          char kind[16];
+          int val = 0;
+          if (sscanf(v, "%15s %d", kind, &val) >= 1) {
+            g_bk[bi] = !strcmp(kind, "joy") ? 1 : !strcmp(kind, "tecla") ? 2 : !strcmp(kind, "ctl") ? 3 : 0;
+            g_bv[bi] = val;
+          }
+          continue;
         }
-        continue;
       }
       if (!strcmp(k, "salida")) { snprintf(g_saved_out, sizeof g_saved_out, "%s", v); continue; }
       if (!strcmp(k, "audio")) { snprintf(g_saved_drv, sizeof g_saved_drv, "%s", v); continue; }
@@ -887,8 +925,11 @@ static void save_cfg(void) {
   if (g_cur_src >= 0) fprintf(f, "source %s\n", g_src[g_cur_src].name);
   if (g_cur_drv >= 0) fprintf(f, "audio %s\n", g_drvs[g_cur_drv]);
   if (g_cur_out > 0) fprintf(f, "salida %s\n", g_outs[g_cur_out]);
-  for (int sd = 0; sd < 2; sd++)
-    if (g_lbind_kind[sd]) fprintf(f, "capa_%s %s %d\n", sd ? "der" : "izq", g_lbind_kind[sd] == 1 ? "joy" : "tecla", g_lbind_val[sd]);
+  for (int i = 0; i < NBIND; i++) {
+    static const char *kn[4] = {"nada", "joy", "tecla", "ctl"};
+    if (i >= B_LAYER_L) { if (g_bk[i]) fprintf(f, "%s %s %d\n", BIND_KEY[i], kn[g_bk[i]], g_bv[i]); }
+    else fprintf(f, "boton_%s %s %d\n", BIND_KEY[i], kn[g_bk[i]], g_bv[i]);
+  }
   fprintf(f, "canales_entrada %d %d\n", g_in_want_l, g_in_want_r);
   fprintf(f, "canales_salida %d %d\n", g_out_want_l, g_out_want_r);
   if (g_force_in_ch > 0) fprintf(f, "forzar_canales_entrada %d\n", g_force_in_ch);
@@ -1137,35 +1178,38 @@ static void bibar(int x, int y, int w, int h, float v, Col c) {
 #define ROW_INCH (-7)
 #define ROW_OUTDEV (-8)
 #define ROW_OUTCH (-9)
-#define ROW_LAYER_L (-10)
-#define ROW_LAYER_R (-11)
-#define NROWS 5
-typedef struct { const char *name; int rows[NROWS]; int n; } Page;
+#define ROW_BIND(i) (-20 - (i))
+#define IS_ROW_BIND(id) ((id) <= -20 && (id) > -20 - NBIND)
+#define NROWS 10
+/* lfo: qué LFO (bits) se dibujan bajo la pestaña */
+typedef struct { const char *name; int rows[NROWS]; int n; int lfo; } Page;
 static const Page PAGES[] = {
-  {"GRANO", {P_SIZE, P_SIZE_RND, P_DENS, P_JITTER, P_GRAIN_PROB}, 5},
-  {"FORMA", {P_ATTACK, P_RELEASE, P_CURVE, P_REV}, 4},
-  {"SCAN", {P_SCAN, P_WINDOW, P_SPRAY, P_ONSET, P_DELAY}, 5},
-  {"STRETCH", {P_MODE, P_SPEED, P_FREEZE, P_INERTIA, P_GRAB}, 5},
-  {"TONO", {P_PITCH, P_SCALE, P_PITCH_PROB, P_RANGE, P_GLISS}, 5},
-  {"TONO 2", {P_DRIFT, P_PITCH_DIST, P_DETUNE, P_PRND}, 4},
-  {"COLOR", {P_GFILT, P_GFILT_RES, P_CRUSH, P_CRUSH_AMT, P_DRIVE}, 5},
-  {"MEZCLA", {P_MIX, P_FEEDBACK, P_CUTOFF, P_RESO}, 4},
-  {"ESTÉREO", {P_PAN, P_PAN_ALT, P_WIDTH, P_ROTATE, P_BASS_MONO}, 5},
-  {"MOTION", {P_MOT_PATH, P_MOT_RATE, P_MOT_DEPTH, P_MOT_SPACE}, 4},
-  {"DELAY", {P_DLY_TIME, P_DLY_FB, P_DLY_TONE, P_DLY_PP, P_DLY_MIX}, 5},
-  {"REVERB", {P_REV_MIX, P_REV_DECAY, P_REV_DAMP, P_REV_FREEZE, P_REV_MOD}, 5},
-  {"LFO 1", {P_L1_SHAPE, P_L1_RATE, P_L1_LEVEL, P_L1_SYM, P_L1_RETRIG}, 5},
-  {"LFO 2", {P_L2_SHAPE, P_L2_RATE, P_L2_LEVEL, P_L2_SYM, P_L2_RETRIG}, 5},
-  {"LFO 3", {P_L3_SHAPE, P_L3_RATE, P_L3_LEVEL, P_L3_SYM, P_L3_RETRIG}, 5},
-  {"MORPH", {P_MORPH_A, P_MORPH_B, P_MORPH}, 3},
-  {"MEMORIA", {ROW_SLOT, ROW_LOAD, ROW_SAVE}, 3},
-  {"ENTRADA", {ROW_SOURCE, P_INGAIN, P_GATE, P_VOL, ROW_RECOUT}, 5},
-  {"AUDIO", {ROW_DRIVER, ROW_SOURCE, ROW_INCH, ROW_OUTDEV, ROW_OUTCH}, 5},
-  {"BOTONES", {ROW_LAYER_L, ROW_LAYER_R}, 2},
-  {"SIST.", {P_JOYL_MODE, P_JOYR_MODE, P_JOY_SMOOTH, P_BTN_RAMP, P_PAGE_BTNS}, 5},
+  {"GRANO", {P_SIZE, P_SIZE_RND, P_DENS, P_JITTER, P_GRAIN_PROB, P_ATTACK, P_RELEASE, P_CURVE, P_REV}, 9, 0},
+  {"SCAN", {P_SCAN, P_WINDOW, P_SPRAY, P_ONSET, P_DELAY, P_MODE, P_SPEED, P_FREEZE, P_INERTIA, P_GRAB}, 10, 0},
+  {"TONO", {P_PITCH, P_SCALE, P_PITCH_PROB, P_RANGE, P_GLISS, P_DRIFT, P_PITCH_DIST, P_DETUNE, P_PRND}, 9, 0},
+  {"COLOR", {P_GFILT, P_GFILT_RES, P_CRUSH, P_CRUSH_AMT, P_DRIVE, P_MIX, P_FEEDBACK, P_CUTOFF, P_RESO}, 9, 0},
+  {"ROBOT", {P_ROB_MIX, P_ROB_HZ, P_ROB_CHAOS, P_ROB_FORM, P_RING_MIX, P_RING_HZ, P_DECIM, P_FX_POS}, 8, 0},
+  {"ESPECTRAL", {P_SP_MIX, P_SP_FREEZE, P_SP_BLUR, P_SP_SHIFT, P_SP_STRETCH, P_SP_GATE, P_SP_TILT}, 7, 0},
+  {"RESONADOR", {P_RES_MIX, P_RES_HZ, P_RES_CHORD, P_RES_FB, P_RES_DAMP, P_RES_SPREAD, P_RES_DRIVE}, 7, 0},
+  {"ESTÉREO", {P_PAN, P_PAN_ALT, P_WIDTH, P_ROTATE, P_BASS_MONO, P_MOT_PATH, P_MOT_RATE, P_MOT_DEPTH, P_MOT_SPACE}, 9, 0},
+  {"DLY+REV", {P_DLY_TIME, P_DLY_FB, P_DLY_TONE, P_DLY_PP, P_DLY_MIX, P_REV_MIX, P_REV_DECAY, P_REV_DAMP, P_REV_FREEZE, P_REV_MOD}, 10, 0},
+  {"LFO 1+2", {P_L1_SHAPE, P_L1_RATE, P_L1_LEVEL, P_L1_SYM, P_L1_RETRIG, P_L2_SHAPE, P_L2_RATE, P_L2_LEVEL, P_L2_SYM, P_L2_RETRIG}, 10, 3},
+  {"LFO3+MRF", {P_L3_SHAPE, P_L3_RATE, P_L3_LEVEL, P_L3_SYM, P_L3_RETRIG, P_MORPH_A, P_MORPH_B, P_MORPH}, 8, 4},
+  {"MEMORIA", {ROW_SLOT, ROW_LOAD, ROW_SAVE}, 3, 0},
+  {"ENTRADA", {ROW_SOURCE, P_INGAIN, P_GATE, P_VOL, ROW_RECOUT}, 5, 0},
+  {"AUDIO", {ROW_DRIVER, ROW_SOURCE, ROW_INCH, ROW_OUTDEV, ROW_OUTCH}, 5, 0},
+  {"BOTONES", {ROW_BIND(B_FREEZE), ROW_BIND(B_INFO), ROW_BIND(B_BACK), ROW_BIND(B_REC), ROW_BIND(B_GRAB),
+               ROW_BIND(B_MODE), ROW_BIND(B_RECOUT)}, 7, 0},
+  {"CAPAS", {ROW_BIND(B_LAYER_L), ROW_BIND(B_LAYER_R)}, 2, 0},
+  {"SIST.", {P_JOYL_MODE, P_JOYR_MODE, P_JOY_SMOOTH, P_BTN_RAMP, P_PAGE_BTNS}, 5, 0},
 };
 #define NPAGES ((int)(sizeof PAGES / sizeof PAGES[0]))
-#define PG_LFO1 12
+/* páginas de perillas: todas las filas son parámetros del motor */
+static int page_knobs(int p) {
+  for (int r = 0; r < PAGES[p].n; r++)
+    if (PAGES[p].rows[r] < 0) return 0;
+  return 1;
+}
 static int g_page, g_row;
 
 enum { V_LIST, V_SLOTS, V_MATRIX };
@@ -1197,25 +1241,25 @@ static void draw_param_row(int y, int id, int sel, int mode) {
   const char *nm;
   float nv = 0, mv = -1;
   int dim = 0, modded = 0, bar = 1, bip = 0;
-  if (sel) fill(4, y - 2, W - 8, 26, C_PANEL, 255);
+  if (sel) fill(4, y - 2, W - 8, IS_ROW_BIND(id) ? 20 : 26, C_PANEL, 255);
+  if (IS_ROW_BIND(id)) {
+    int i = -20 - id;
+    char b[48];
+    nm = BIND_NAME[i];
+    bind_str(i, b, sizeof b, 0);
+    if (g_learn == i) snprintf(val, sizeof val, "pulsa el botón...");
+    else snprintf(val, sizeof val, "%s%s", b, sel ? "  (> asignar)" : "");
+    id = ROW_BIND(0); /* para el switch */
+    bar = 0;
+  }
   switch (id) {
+  case ROW_BIND(0): break;
   case ROW_SOURCE:
     nm = "ENTRADA";
     snprintf(val, sizeof val, "%s", g_cur_src >= 0 ? g_src[g_cur_src].name : "-");
     if ((int)strlen(val) > 36) strcpy(val + 33, "...");
     nv = g_nsrc > 1 ? (float)g_cur_src / (g_nsrc - 1) : 0;
     break;
-  case ROW_LAYER_L:
-  case ROW_LAYER_R: {
-    int sd = id == ROW_LAYER_R;
-    nm = sd ? "CAPA 2 STICK DER" : "CAPA 2 STICK IZQ";
-    bar = 0;
-    if (g_learn == sd) snprintf(val, sizeof val, "pulsa el botón...");
-    else if (g_lbind_kind[sd] == 1) snprintf(val, sizeof val, "botón %d", g_lbind_val[sd]);
-    else if (g_lbind_kind[sd] == 2) snprintf(val, sizeof val, "tecla %.20s", SDL_GetKeyName(g_lbind_val[sd]));
-    else snprintf(val, sizeof val, "%s  (> aprender)", sd ? "SELECT" : "START");
-    break;
-  }
   case ROW_DRIVER:
     nm = "SISTEMA";
     snprintf(val, sizeof val, "%s%s", g_cur_drv >= 0 ? g_drvs[g_cur_drv] : "-",
@@ -1296,6 +1340,83 @@ static void draw_param_row(int y, int id, int sel, int mode) {
     fill(20, y + 18, (int)(nv * bw), 4, bc, 255);
   }
   if (mv >= 0) fill(20 + (int)(mv * bw) - 1, y + 15, 3, 10, C_MOD, 255); /* valor modulado ahora */
+}
+
+/* línea de ayuda con los botones asignados */
+static const char *help_line(void) {
+  static char b[80];
+  static const int order[] = {B_FREEZE, B_INFO, B_REC, B_GRAB, B_MODE, B_RECOUT, B_BACK};
+  int n = 0;
+  b[0] = 0;
+  for (int k = 0; k < 7; k++) {
+    int i = order[k];
+    if (!g_bk[i]) continue;
+    char nb[16], it[40];
+    bind_str(i, nb, sizeof nb, 1);
+    snprintf(it, sizeof it, "%s%s %s", n ? " " : "", nb, BIND_SHORT[i]);
+    if (text_w(b) + text_w(it) > W - 64) break;
+    strcat(b, it);
+    n++;
+  }
+  return b;
+}
+
+/* perilla tipo Blackbox: arco de 270°, de abajo-izq. a abajo-der. */
+static void knob_arc(int cx, int cy, int r, float t0, float t1, Col c) {
+  if (t1 < t0) { float t = t0; t0 = t1; t1 = t; }
+  color(c, 255);
+  const float A0 = 2.35619449f, SW = 4.71238898f;
+  int steps = (int)((t1 - t0) * 48) + 1;
+  for (int k = 0; k < 3; k++) {
+    float rr = r - k * 0.9f;
+    float px = 0, py = 0;
+    for (int i = 0; i <= steps; i++) {
+      float a = A0 + SW * (t0 + (t1 - t0) * i / steps);
+      float x = cx + cosf(a) * rr, y = cy + sinf(a) * rr;
+      if (i) SDL_RenderDrawLine(R, (int)lroundf(px), (int)lroundf(py), (int)lroundf(x), (int)lroundf(y));
+      px = x, py = y;
+    }
+  }
+}
+static void draw_knob(int x, int y, int w, int id, int sel, int mode) {
+  const GbParamInfo *pi = &GB_PARAMS[id];
+  int dim = dimmed(id, mode), modded = gb_is_modulated(&E, id);
+  int bip = !strcmp(pi->unit, "bi") || !strcmp(pi->unit, "deg") || id == P_PITCH || id == P_SP_SHIFT ||
+            id == P_SP_TILT || id == P_ROB_FORM;
+  float nv = gb_norm(id, E.p[id]), mv = gb_norm(id, E.m[id]);
+  if (sel) fill(x + 1, y, w - 2, 78, C_PANEL, 255);
+  int cx = x + w / 2, cy = y + 20, r = 15;
+  Col kc = dim ? C_DIM : (sel ? C_SEL : C_WAVE);
+  knob_arc(cx, cy, r, 0.f, 1.f, sel ? C_DIM : (Col){50, 50, 62});
+  knob_arc(cx, cy, r, bip ? 0.5f : 0.f, nv, kc);
+  float a = 2.35619449f + 4.71238898f * nv;
+  color(dim ? C_DIM : C_TXT, 255);
+  SDL_RenderDrawLine(R, cx, cy, cx + (int)lroundf(cosf(a) * (r - 4)), cy + (int)lroundf(sinf(a) * (r - 4)));
+  if (modded) {
+    float am = 2.35619449f + 4.71238898f * mv;
+    fill(cx + (int)lroundf(cosf(am) * (r + 4)) - 2, cy + (int)lroundf(sinf(am) * (r + 4)) - 2, 4, 4, C_MOD, 255);
+  }
+  /* nombre y valor, recortados al ancho de la celda */
+  char nm[24], val[48];
+  int maxc = (w - 4) / 8;
+  snprintf(nm, sizeof nm, "%s", pi->name);
+  gb_format_value(id, modded ? E.m[id] : E.p[id], val, sizeof val);
+  char *cut[2] = {nm, val};
+  for (int k = 0; k < 2; k++) {
+    int n = 0;
+    for (unsigned char *t = (unsigned char *)cut[k]; *t; t++)
+      if ((*t & 0xC0) != 0x80 && ++n > maxc) { *t = 0; break; }
+  }
+  Col tc = dim ? C_DIM : (sel ? C_SEL : C_TXT);
+  text(cx - text_w(nm) / 2, y + 38, nm, tc);
+  text(cx - text_w(val) / 2, y + 56, val, modded ? C_MOD : (dim ? C_DIM : C_TXT));
+}
+
+/* rejilla de perillas: 4 columnas hasta 8, si no 5 */
+static void draw_knob_page(int y0, int mode) {
+  const Page *pg = &PAGES[g_page];
+  int cols = pg->n <= 8 ? 4 : 5, cw = (W - 16) / cols;
+  for (int r = 0; r < pg->n; r++) draw_knob(8 + (r % cols) * cw, y0 + (r / cols) * 80, cw, pg->rows[r], r == g_row, mode);
 }
 
 static void slots_open(int id) {
@@ -1528,7 +1649,7 @@ static void draw(void) {
   } else {
     char b[48];
     if (loop_len) snprintf(b, sizeof b, "BUCLE · %.1f s", loop_len / (float)GB_SR);
-    else snprintf(b, sizeof b, "BUCLE vacío · B para atrapar");
+    else snprintf(b, sizeof b, "BUCLE vacío · ATRAPAR o GRABAR BUCLE");
     text(WX + 4, WY + 2, b, C_DIM);
   }
   if (g_toast[0] && !SDL_TICKS_PASSED(SDL_GetTicks(), g_toast_until)) {
@@ -1556,13 +1677,25 @@ static void draw(void) {
   if (g_view == V_SLOTS) {
     draw_slots(ty, srcv);
     text(8, H - 36, "^v fila  <> cambia  START = quitar/0", C_DIM);
-    text(8, H - 18, pages_lr ? "L1/R1 otro destino  X o B volver" : "L2/R2 otro destino  X o B volver", C_DIM);
+    {
+      char b[96], bi[16], bb[16];
+      bind_str(B_INFO, bi, sizeof bi, 1);
+      bind_str(B_BACK, bb, sizeof bb, 1);
+      snprintf(b, sizeof b, "%s otro destino  %s o %s volver", pages_lr ? "L1/R1" : "L2/R2", bi, bb);
+      text(8, H - 18, b, C_DIM);
+    }
     return;
   }
   if (g_view == V_MATRIX) {
     draw_matrix(ty, srcv);
     text(8, H - 36, "^v ruteo  <> cantidad  START quitar", C_DIM);
-    text(8, H - 18, "X abre INFO del destino   B volver", C_DIM);
+    {
+      char b[96], bi[16], bb[16];
+      bind_str(B_INFO, bi, sizeof bi, 1);
+      bind_str(B_BACK, bb, sizeof bb, 1);
+      snprintf(b, sizeof b, "%s abre INFO del destino   %s volver", bi, bb);
+      text(8, H - 18, b, C_DIM);
+    }
     return;
   }
 
@@ -1576,9 +1709,14 @@ static void draw(void) {
     fill(x, ty, tw - 3, 18, i == g_page ? C_SEL : C_PANEL, 255);
     int w = text_w(PAGES[i].name);
     text(x + (tw - 3 - w) / 2, ty + 1, PAGES[i].name, i == g_page ? C_BG : C_DIM);
-    if (i >= PG_LFO1 && i < PG_LFO1 + 3) {
-      int cx = x + (tw - 3) / 2, e = cx + (int)(srcv[S_LFO1 + i - PG_LFO1] * ((tw - 3) / 2 - 1));
-      fill(e < cx ? e : cx, ty + 16, abs(e - cx) + 1, 2, C_MOD, 255);
+    { /* salida de los LFO de la página: uno por cada mitad de la pestaña si hay dos */
+      int nl = 0, ls[3];
+      for (int l = 0; l < 3; l++)
+        if (PAGES[i].lfo & (1 << l)) ls[nl++] = l;
+      for (int k2 = 0; k2 < nl; k2++) {
+        int sw = (tw - 3) / nl, cx = x + k2 * sw + sw / 2, e = cx + (int)(srcv[S_LFO1 + ls[k2]] * (sw / 2 - 2));
+        fill(e < cx ? e : cx, ty + 16, abs(e - cx) + 1, 2, C_MOD, 255);
+      }
     }
   }
   if (first > 0) fill(4, ty, 2, 18, C_DIM, 255);
@@ -1589,18 +1727,36 @@ static void draw(void) {
   /* filas */
   const Page *pg = &PAGES[g_page];
   int ry = ty + 24;
-  for (int r = 0; r < pg->n; r++) draw_param_row(ry + r * 28, pg->rows[r], r == g_row, mode);
+  if (page_knobs(g_page)) {
+    draw_knob_page(ry, mode);
+    if (!g_status[0]) { /* nombre completo y valor de la perilla elegida */
+      int id = pg->rows[g_row];
+      char v[48], b[112];
+      gb_format_value(id, E.p[id], v, sizeof v);
+      const char *pre = "";
+      if (PAGES[g_page].lfo == 3) pre = g_row < 5 ? "LFO 1 · " : "LFO 2 · ";
+      else if (PAGES[g_page].lfo == 4 && g_row < 5) pre = "LFO 3 · ";
+      snprintf(b, sizeof b, "%s%s: %s", pre, GB_PARAMS[id].name, v);
+      if (gb_is_modulated(&E, id)) {
+        gb_format_value(id, E.m[id], v, sizeof v);
+        snprintf(b + strlen(b), sizeof b - strlen(b), " > %s", v);
+      }
+      text(8, H - 54, b, C_SEL);
+    }
+  } else
+    for (int r = 0; r < pg->n; r++) draw_param_row(ry + r * (pg->n > 5 ? 22 : 28), pg->rows[r], r == g_row, mode);
 
   /* ayuda */
-  if (g_status[0]) text(8, H - 52, g_status, C_REC);
+  if (g_status[0]) text(8, H - 54, g_status, C_REC);
   text_r(W - 8, H - 36, pn, C_DIM);
-  text(8, H - 36, "A freeze B atrapar X info Y grabar", C_DIM);
+  text(8, H - 36, help_line(), C_DIM);
   text(8, H - 18, pages_lr ? "L1/R1 pág. L2/R2 mod SEL+X matriz" : "L2/R2 pág. L1/R1 mod SEL+X matriz", C_DIM);
 }
 
 /* ------------------------------------------------------------------ acciones */
 enum { A_NONE, A_UP, A_DOWN, A_LEFT, A_RIGHT, A_PPREV, A_PNEXT, A_FREEZE, A_GRAB, A_INFO, A_REC, A_FINE, A_RESET,
-       A_EXIT, A_MATRIX, A_CENTER_L, A_CENTER_R, A_L1, A_R1, A_L2, A_R2 };
+       A_EXIT, A_MATRIX, A_CENTER_L, A_CENTER_R, A_L1, A_R1, A_L2, A_R2, A_BACK, A_MODE, A_RECOUT,
+       A_FACE_A, A_FACE_B, A_FACE_X, A_FACE_Y /* botones de cara: hacen lo que diga BOTONES */ };
 
 static int g_fine, g_quit;
 
@@ -1609,6 +1765,24 @@ static void unlock(void) { audio_unlock(); }
 
 static void change_value(int dir) {
   int id = PAGES[g_page].rows[g_row];
+  if (IS_ROW_BIND(id)) {
+    int i = -20 - id, k, v;
+    char b[64];
+    if (dir > 0) { g_learn = i; toast("pulsa el botón a asignar"); return; }
+    g_learn = -1;
+    bind_default(i, &k, &v);
+    if (g_bk[i] == k && g_bv[i] == v && i < B_LAYER_L) k = 0; /* ya estaba por defecto: sin asignar */
+    for (int j = 0; j < NBIND; j++) /* el botón por defecto deja de hacer otra cosa */
+      if (j != i && k && g_bk[j] == k && g_bv[j] == v) g_bk[j] = 0;
+    g_bk[i] = k;
+    g_bv[i] = v;
+    bind_str(i, b + 32, 32, 0);
+    snprintf(b, 32, "%.14s: ", BIND_NAME[i]);
+    memmove(b + strlen(b), b + 32, strlen(b + 32) + 1);
+    toast(b);
+    save_cfg();
+    return;
+  }
   switch (id) {
   case ROW_SOURCE: {
     rescan_devices();
@@ -1616,13 +1790,6 @@ static void change_value(int dir) {
     if (n < 0) n = 0;
     if (n >= g_nsrc) n = g_nsrc - 1;
     if (n != g_cur_src) set_source(n);
-    return;
-  }
-  case ROW_LAYER_L:
-  case ROW_LAYER_R: {
-    int sd = id == ROW_LAYER_R;
-    if (dir > 0) { g_learn = sd; toast("pulsa el botón para esta capa"); }
-    else { g_learn = -1; g_lbind_kind[sd] = 0; toast(sd ? "capa der.: SELECT" : "capa izq.: START"); }
     return;
   }
   case ROW_DRIVER: {
@@ -1741,7 +1908,7 @@ static void act_slots(int a) {
   case A_PPREV: slots_open(mod_dest_step(id, -1)); break;
   case A_PNEXT: slots_open(mod_dest_step(id, 1)); break;
   case A_INFO:
-  case A_GRAB: g_view = V_LIST; break;
+  case A_BACK: g_view = V_LIST; break;
   case A_MATRIX: g_view = V_MATRIX; break;
   }
 }
@@ -1765,7 +1932,7 @@ static void act_matrix(int a) {
     break;
   case A_RESET: if (n) { lock(); E.mod[src[g_mx_row]][dst[g_mx_row]] = 0.f; unlock(); } break;
   case A_INFO: if (n) slots_open(dst[g_mx_row]); break;
-  case A_GRAB:
+  case A_BACK:
   case A_MATRIX: g_view = V_LIST; break;
   }
 }
@@ -1816,7 +1983,20 @@ static void act(int a) {
     else { snprintf(b, sizeof b, "BUCLE %.1f s", E.loop_len / (float)GB_SR); toast(b); }
     return;
   }
+  if (a == A_GRAB) {
+    lock(); gb_grab(&E); gb_set_mode(&E, GB_MODE_STRETCH); unlock();
+    snprintf(b, sizeof b, "ATRAPADOS %.1f s", E.loop_len / (float)GB_SR);
+    toast(b);
+    return;
+  }
+  if (a == A_MODE) {
+    lock(); gb_set_mode(&E, E.mode == GB_MODE_LIVE ? GB_MODE_STRETCH : GB_MODE_LIVE); unlock();
+    toast(E.mode == GB_MODE_LIVE ? "modo LIVE" : "modo STRETCH");
+    return;
+  }
+  if (a == A_RECOUT) { orec_toggle(); return; }
   if (a == A_EXIT) { g_quit = 1; return; }
+  if (g_view == V_LIST && a == A_BACK) { if (g_learn >= 0) { g_learn = -1; toast("cancelado"); } return; }
   if (g_view == V_SLOTS) { act_slots(a); return; }
   if (g_view == V_MATRIX) { act_matrix(a); return; }
   switch (a) {
@@ -1826,11 +2006,6 @@ static void act(int a) {
   case A_RIGHT: change_value(1); break;
   case A_PPREV: g_page = (g_page + NPAGES - 1) % NPAGES; if (g_row >= PAGES[g_page].n) g_row = PAGES[g_page].n - 1; break;
   case A_PNEXT: g_page = (g_page + 1) % NPAGES; if (g_row >= PAGES[g_page].n) g_row = PAGES[g_page].n - 1; break;
-  case A_GRAB:
-    lock(); gb_grab(&E); gb_set_mode(&E, GB_MODE_STRETCH); unlock();
-    snprintf(b, sizeof b, "ATRAPADOS %.1f s", E.loop_len / (float)GB_SR);
-    toast(b);
-    break;
   case A_RESET: {
     int id = PAGES[g_page].rows[g_row];
     if (id >= 0) { lock(); E.p[id] = GB_PARAMS[id].def; unlock(); }
@@ -1850,10 +2025,10 @@ static int map_button(int b) {
   case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return A_RIGHT;
   case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return A_L1;
   case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return A_R1;
-  case SDL_CONTROLLER_BUTTON_A: return A_FREEZE;
-  case SDL_CONTROLLER_BUTTON_B: return A_GRAB;
-  case SDL_CONTROLLER_BUTTON_X: return A_INFO;
-  case SDL_CONTROLLER_BUTTON_Y: return A_REC;
+  case SDL_CONTROLLER_BUTTON_A: return A_FACE_A;
+  case SDL_CONTROLLER_BUTTON_B: return A_FACE_B;
+  case SDL_CONTROLLER_BUTTON_X: return A_FACE_X;
+  case SDL_CONTROLLER_BUTTON_Y: return A_FACE_Y;
   case SDL_CONTROLLER_BUTTON_BACK: return A_FINE;
   case SDL_CONTROLLER_BUTTON_START: return A_RESET;
   case SDL_CONTROLLER_BUTTON_GUIDE: return A_EXIT;
@@ -1873,10 +2048,10 @@ static int map_key(SDL_Keycode k) {
   case SDLK_w: return A_R2;
   case SDLK_a: return A_L1;
   case SDLK_s: return A_R1;
-  case SDLK_z: return A_FREEZE;
-  case SDLK_x: return A_GRAB;
-  case SDLK_c: return A_INFO;
-  case SDLK_v: return A_REC;
+  case SDLK_z: return A_FACE_A;
+  case SDLK_x: return A_FACE_B;
+  case SDLK_c: return A_FACE_X;
+  case SDLK_v: return A_FACE_Y;
   case SDLK_m: return A_MATRIX;
   case SDLK_o: return A_CENTER_L;
   case SDLK_p: return A_CENTER_R;
@@ -1887,8 +2062,8 @@ static int map_key(SDL_Keycode k) {
   return A_NONE;
 }
 
-static const int JOYACT[NJOY] = {A_UP, A_DOWN, A_LEFT, A_RIGHT, A_L1, A_R1, A_L2, A_R2, A_FREEZE, A_GRAB, A_INFO,
-                                 A_REC, A_FINE, A_RESET, A_EXIT, A_CENTER_L, A_CENTER_R};
+static const int JOYACT[NJOY] = {A_UP, A_DOWN, A_LEFT, A_RIGHT, A_L1, A_R1, A_L2, A_R2, A_FACE_A, A_FACE_B, A_FACE_X,
+                                 A_FACE_Y, A_FINE, A_RESET, A_EXIT, A_CENTER_L, A_CENTER_R};
 static int map_joy(int b) {
   for (int j = 0; j < NJOY; j++)
     if (g_joymap[j] == b) return JOYACT[j];
@@ -1910,11 +2085,11 @@ static Uint32 g_held_next;
 
 static void press(int a) {
   if (a == A_NONE) return;
-  if (a == A_FINE) { g_fine = 1; if (!g_lbind_kind[1]) g_layer[1] = 1; g_start_used = 1; return; }
+  if (a == A_FINE) { g_fine = 1; if (!g_bk[B_LAYER_R]) g_layer[1] = 1; g_start_used = 1; return; }
   /* L3/R3: fuentes de modulación (CLIC L3/R3); con SELECT, recentran el stick */
   if ((a == A_CENTER_L || a == A_CENTER_R) && !g_fine) { E.btn_in[a == A_CENTER_L ? 2 : 3] = 1; return; }
   /* START solo: 2.ª capa del stick izquierdo; el valor por defecto se pone al soltarlo, si no se movió */
-  if (a == A_RESET && !g_fine && !g_lbind_kind[0]) { g_layer[0] = 1; g_start_used = 0; return; }
+  if (a == A_RESET && !g_fine && !g_bk[B_LAYER_L]) { g_layer[0] = 1; g_start_used = 0; return; }
   if (a >= A_L1 && a <= A_R2) {
     int btn, r = shoulder_role(a, &btn);
     if (r < 0) { E.btn_in[btn] = 1; return; }
@@ -1923,11 +2098,7 @@ static void press(int a) {
   if (g_fine) { /* combinaciones con SELECT */
     if (a == A_RESET) a = A_EXIT;
     else if (a == A_INFO) a = A_MATRIX;
-    else if (a == A_FREEZE) {
-      lock(); gb_set_mode(&E, E.mode == GB_MODE_LIVE ? GB_MODE_STRETCH : GB_MODE_LIVE); unlock();
-      toast(E.mode == GB_MODE_LIVE ? "LIVE" : "STRETCH");
-      return;
-    } else if (a == A_REC) { orec_toggle(); return; }
+    else if (a == A_REC) { orec_toggle(); return; }
     else if (g_view == V_LIST && (a == A_UP || a == A_DOWN)) a = a == A_UP ? A_PPREV : A_PNEXT;
   }
   act(a);
@@ -1937,9 +2108,9 @@ static void press(int a) {
   }
 }
 static void release(int a) {
-  if (a == A_FINE) { g_fine = 0; if (!g_lbind_kind[1]) g_layer[1] = 0; }
+  if (a == A_FINE) { g_fine = 0; if (!g_bk[B_LAYER_R]) g_layer[1] = 0; }
   if (a == A_CENTER_L || a == A_CENTER_R) { E.btn_in[a == A_CENTER_L ? 2 : 3] = 0; return; }
-  if (a == A_RESET && g_layer[0] && !g_lbind_kind[0]) {
+  if (a == A_RESET && g_layer[0] && !g_bk[B_LAYER_L]) {
     g_layer[0] = 0;
     if (!g_start_used) act(A_RESET);
     return;
@@ -1958,6 +2129,101 @@ static int ctl_raw_button(SDL_JoystickID which, int cbutton) {
   if (!gc) return -1;
   SDL_GameControllerButtonBind bd = SDL_GameControllerGetBindForButton(gc, (SDL_GameControllerButton)cbutton);
   return bd.bindType == SDL_CONTROLLER_BINDTYPE_BUTTON ? bd.value.button : -1;
+}
+
+/* ¿este botón crudo es parte del mapeo de mando? (entonces llega también como botón de mando) */
+static int ctl_maps_raw(SDL_JoystickID which, int raw) {
+  if (!SDL_GameControllerFromInstanceID(which)) return 0;
+  for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; b++)
+    if (ctl_raw_button(which, b) == raw) return 1;
+  return 0;
+}
+
+static const int BIND_ACT[NBIND] = {A_FREEZE, A_INFO, A_BACK, A_REC, A_GRAB, A_MODE, A_RECOUT, A_NONE, A_NONE};
+static void bind_fire(int i, int down) {
+  if (i >= B_LAYER_L) {
+    int sd = i == B_LAYER_R;
+    g_layer[sd] = down;
+    if (down && sd == 0) g_start_used = 1;
+    return;
+  }
+  if (down) press(BIND_ACT[i]);
+  else release(BIND_ACT[i]);
+}
+
+/* asignar el botón que se acaba de pulsar a la acción g_learn */
+static void bind_learn(int kind, int val) {
+  int i = g_learn;
+  char b[80], nb[40];
+  g_learn = -1;
+  g_learn_eat = SDL_GetTicks() + 300;
+  if (kind == 3 && (val == SDL_CONTROLLER_BUTTON_START || val == SDL_CONTROLLER_BUTTON_BACK)) {
+    if (i >= B_LAYER_L) { g_bk[i] = 0; toast(i == B_LAYER_R ? "capa der.: SELECT" : "capa izq.: START"); save_cfg(); }
+    else toast("START y SELECT no se pueden asignar");
+    return;
+  }
+  if (kind == 3 && (val == SDL_CONTROLLER_BUTTON_GUIDE || (val >= SDL_CONTROLLER_BUTTON_DPAD_UP && val <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT))) {
+    toast("ese botón no se puede asignar");
+    return;
+  }
+  for (int j = 0; j < NBIND; j++) /* un botón hace una sola cosa */
+    if (j != i && g_bk[j] == kind && g_bv[j] == val) g_bk[j] = 0;
+  g_bk[i] = kind;
+  g_bv[i] = val;
+  bind_str(i, nb, sizeof nb, 0);
+  snprintf(b, sizeof b, "%s: %s", BIND_NAME[i], nb);
+  toast(b);
+  save_cfg();
+}
+
+static int face_cb(int a) { return a == A_FACE_A ? 0 : a == A_FACE_B ? 1 : a == A_FACE_X ? 2 : a == A_FACE_Y ? 3 : -1; }
+static int learn_eaten(void) { return !SDL_TICKS_PASSED(SDL_GetTicks(), g_learn_eat); }
+
+/* botón de mando (SDL GameController) o tecla z x c v (= A B X Y) */
+static void on_ctl_button(SDL_JoystickID which, int cb, int down, int virt) {
+  if (down && g_learn >= 0) { bind_learn(3, cb); return; }
+  if (down && learn_eaten()) return;
+  int i = bind_match(3, cb);
+  if (i < 0 && !virt) i = bind_match(1, ctl_raw_button(which, cb));
+  if (i >= 0) { bind_fire(i, down); return; }
+  int a = map_button(cb);
+  if (face_cb(a) >= 0) return; /* botón de cara sin asignar */
+  if (down) press(a);
+  else release(a);
+}
+
+/* botón crudo de joystick */
+static void on_joy_button(SDL_JoystickID which, int raw, int down) {
+  if (ctl_maps_raw(which, raw)) return; /* llega como botón de mando */
+  int gc = SDL_GameControllerFromInstanceID(which) != NULL;
+  if (down && g_learn >= 0) { bind_learn(1, raw); return; }
+  if (down && learn_eaten()) return;
+  int i = bind_match(1, raw);
+  if (i >= 0) { bind_fire(i, down); return; }
+  if (gc) return;
+  int a = map_joy(raw);
+  if (face_cb(a) >= 0) {
+    i = bind_match(3, face_cb(a));
+    if (i >= 0) bind_fire(i, down);
+    return;
+  }
+  if (a != A_NONE) { if (down) press(a); else release(a); }
+  else if (down) {
+    char b[48];
+    snprintf(b, sizeof b, "botón sin mapear: %d", raw);
+    toast(b);
+  }
+}
+
+static void on_key(SDL_Keycode k, int down) {
+  if (down && g_learn >= 0 && k != SDLK_ESCAPE) { bind_learn(2, k); return; }
+  if (down && g_learn >= 0) { g_learn = -1; toast("cancelado"); return; }
+  int i = bind_match(2, k);
+  if (i >= 0) { bind_fire(i, down); return; }
+  int a = map_key(k);
+  if (face_cb(a) >= 0) { on_ctl_button(0, face_cb(a), down, 1); return; }
+  if (down) press(a);
+  else release(a);
 }
 
 /* ------------------------------------------------------------------ main */
@@ -1983,6 +2249,7 @@ int main(int argc, char **argv) {
   if (g_block > 2048) g_block = 2048;
 
   if (gb_init(&E)) { fprintf(stderr, "sin memoria\n"); return 1; }
+  bind_reset_all();
   load_cfg();
 
   Uint32 sub = SDL_INIT_VIDEO | (shot ? 0 : SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK);
@@ -2143,14 +2410,8 @@ int main(int argc, char **argv) {
         rescan_devices();
         break;
       case SDL_CONTROLLERBUTTONDOWN:
-        /* un botón aprendido para una 2.ª capa ya no hace lo de antes */
-        if (g_learn >= 0 || !SDL_TICKS_PASSED(SDL_GetTicks(), g_learn_eat)) break;
-        if (lbind_match(1, ctl_raw_button(ev.cbutton.which, ev.cbutton.button)) >= 0) break;
-        press(map_button(ev.cbutton.button));
-        break;
       case SDL_CONTROLLERBUTTONUP:
-        if (lbind_match(1, ctl_raw_button(ev.cbutton.which, ev.cbutton.button)) >= 0) break;
-        release(map_button(ev.cbutton.button));
+        on_ctl_button(ev.cbutton.which, ev.cbutton.button, ev.type == SDL_CONTROLLERBUTTONDOWN, 0);
         break;
       case SDL_CONTROLLERAXISMOTION: {
         float v = ev.caxis.value / 32767.f;
@@ -2174,36 +2435,10 @@ int main(int argc, char **argv) {
           for (int j = 0; j < 4; j++)
             if (g_axismap[j] == ev.jaxis.axis) g_axis[j] = (j & 1 ? -1.f : 1.f) * ev.jaxis.value / 32767.f;
         break;
-      case SDL_JOYBUTTONDOWN: {
-        if (g_learn >= 0) { /* aprender el botón de una 2.ª capa */
-          g_lbind_kind[g_learn] = 1;
-          g_lbind_val[g_learn] = ev.jbutton.button;
-          char b[48];
-          snprintf(b, sizeof b, "capa %s: botón %d", g_learn ? "der." : "izq.", ev.jbutton.button);
-          toast(b);
-          g_learn = -1;
-          g_learn_eat = SDL_GetTicks() + 300; /* el mismo botón como botón de mando, no */
-          break;
-        }
-        int sd = lbind_match(1, ev.jbutton.button);
-        if (sd >= 0) { g_layer[sd] = 1; if (sd == 0) g_start_used = 1; break; }
-        if (!SDL_IsGameController(ev.jbutton.which)) {
-          int a = map_joy(ev.jbutton.button);
-          if (a != A_NONE) press(a);
-          else {
-            char b[48];
-            snprintf(b, sizeof b, "botón sin mapear: %d", ev.jbutton.button);
-            toast(b);
-          }
-        }
+      case SDL_JOYBUTTONDOWN:
+      case SDL_JOYBUTTONUP:
+        on_joy_button(ev.jbutton.which, ev.jbutton.button, ev.type == SDL_JOYBUTTONDOWN);
         break;
-      }
-      case SDL_JOYBUTTONUP: {
-        int sd = lbind_match(1, ev.jbutton.button);
-        if (sd >= 0) { g_layer[sd] = 0; break; }
-        if (!SDL_IsGameController(ev.jbutton.which)) release(map_joy(ev.jbutton.button));
-        break;
-      }
       case SDL_JOYHATMOTION:
         if (!SDL_IsGameController(ev.jhat.which)) { /* cruceta como hat */
           static Uint8 last;
@@ -2217,28 +2452,11 @@ int main(int argc, char **argv) {
           last = v;
         }
         break;
-      case SDL_KEYDOWN: {
+      case SDL_KEYDOWN:
+      case SDL_KEYUP:
         if (ev.key.repeat) break;
-        if (g_learn >= 0 && ev.key.keysym.sym != SDLK_ESCAPE) {
-          g_lbind_kind[g_learn] = 2;
-          g_lbind_val[g_learn] = ev.key.keysym.sym;
-          char b[64];
-          snprintf(b, sizeof b, "capa %s: tecla %.30s", g_learn ? "der." : "izq.", SDL_GetKeyName(ev.key.keysym.sym));
-          toast(b);
-          g_learn = -1;
-          break;
-        }
-        int sd = lbind_match(2, ev.key.keysym.sym);
-        if (sd >= 0) { g_layer[sd] = 1; break; }
-        press(map_key(ev.key.keysym.sym));
+        on_key(ev.key.keysym.sym, ev.type == SDL_KEYDOWN);
         break;
-      }
-      case SDL_KEYUP: {
-        int sd = lbind_match(2, ev.key.keysym.sym);
-        if (sd >= 0) { g_layer[sd] = 0; break; }
-        release(map_key(ev.key.keysym.sym));
-        break;
-      }
       }
     }
     /* teclado: I J K L hacen de joystick izquierdo (para probar sin mando) */

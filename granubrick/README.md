@@ -19,26 +19,26 @@ fuentes de modulación de cualquier parámetro.
   - los valores negativos van hacia atrás.
 
   El bucle se llena de dos formas:
-  - **B (ATRAPAR)**: copia los últimos `CAPTURA` segundos de la entrada.
-  - **Y (GRABAR)**: graba hasta que vuelves a pulsar, como mucho 30 s.
+  - **ATRAPAR** (sin botón por defecto: asígnalo en BOTONES): copia los últimos `CAPTURA` segundos de la entrada y pasa a STRETCH.
+  - **Y (GRABAR BUCLE)**: graba hasta que vuelves a pulsar, como mucho 30 s.
 
-  El modo se cambia en la pestaña **STRETCH** o con SELECT + A.
+  El modo se cambia en la pestaña **SCAN** (perilla MODO) o con el botón que asignes a
+  MODO LIVE/STRETCH en la página BOTONES. Ningún botón cambia de modo por defecto.
 
 ## Controles
 
 | botón | acción |
 |---|---|
-| cruceta ↑ ↓ | elegir parámetro |
+| cruceta ↑ ↓ | elegir parámetro (en las páginas de perillas, pasa a la siguiente perilla) |
 | cruceta ← → | cambiar valor (mantener = repetir; con SELECT, ajuste fino) |
 | **L2 / R2** | página anterior / siguiente (también SELECT + ↑ / ↓) |
 | **L1 / R1** (índices) | **botones de modulación**: fuentes BOTÓN L / R |
-| A | FREEZE 100 % / vuelve al % que tenía |
-| B | ATRAPAR (últimos `CAPTURA` s → STRETCH); en INFO y en la matriz, volver |
-| **X** | **INFO**: los 3 slots de modulación del parámetro elegido |
-| Y | GRABAR bucle (empezar / parar) |
-| SELECT + X | MATRIZ: todos los ruteos |
-| SELECT + A | LIVE ⇄ STRETCH |
-| SELECT + Y | grabar la salida a WAV (empezar / parar) |
+| A \* | FREEZE 100 % / vuelve al % que tenía |
+| B \* | VOLVER (de INFO y de la matriz) |
+| **X** \* | **INFO**: los 3 slots de modulación del parámetro elegido |
+| Y \* | GRABAR bucle (empezar / parar) |
+| SELECT + INFO | MATRIZ: todos los ruteos |
+| SELECT + GRABAR | grabar la salida a WAV (empezar / parar) |
 | START (pulsar y soltar) | valor por defecto del parámetro (en INFO: quitar el ruteo) |
 | joysticks | fuentes de modulación (X e Y de cada uno) |
 | **START mantenido + joystick izq.** (o el botón elegido en BOTONES) | **2.ª capa**: el stick izquierdo mueve JOY IZQ X 2 / Y 2; al soltar START se quedan fijas ahí |
@@ -47,8 +47,17 @@ fuentes de modulación de cualquier parámetro.
 | SELECT + L3 / R3 | devolver ese joystick al centro, y su 2.ª capa (para el modo RETENER) |
 | SELECT + START, o MENU | salir; los ajustes y la modulación se guardan en `granubrick.cfg` |
 
+\* **Botones asignables (página BOTONES).** A, B, X, Y son solo los valores por defecto. En la
+página **BOTONES** cada acción tiene su botón: FREEZE, INFO, VOLVER, GRABAR BUCLE,
+**ATRAPAR > STRETCH**, **MODO LIVE/STRETCH** y GRABAR SALIDA. Elige la fila, **→** y pulsa el botón
+(sirven A B X Y, L1/R1, L3/R3, los dos botones de debajo de la pantalla, teclas…). **←** vuelve al
+botón por defecto; otra vez **←** la deja sin botón. Un botón hace una sola cosa: si lo asignas a
+otra acción, deja la anterior. ATRAPAR y MODO vienen sin botón. La línea de ayuda de abajo muestra
+siempre los botones actuales. Los nombres A/B/X/Y son los de SDL (por posición, estilo Xbox); si
+en la Brick no coinciden con lo impreso, da igual: se asignan pulsando.
+
 **¿Otros botones para la 2.ª capa?** (por ejemplo los dos que hay justo debajo de la pantalla):
-página **BOTONES** → CAPA 2 STICK IZQ / DER → **→** y pulsa el botón que quieras. **←** vuelve a
+página **CAPAS** → CAPA 2 STICK IZQ / DER → **→** y pulsa el botón que quieras. **←** vuelve a
 START / SELECT. Ese botón deja de hacer lo que hacía antes dentro de la app.
 
 Mientras usas la 2.ª capa, la capa normal de ese stick se queda donde estaba; en la cabecera, el
@@ -59,28 +68,44 @@ Si prefieres las páginas en L1/R1 y los botones de modulación en L2/R2, cámbi
 
 ## Pestañas y parámetros
 
+Las pestañas de parámetros son **perillas** (como en la Blackbox): hasta 10 por pantalla. ↑ ↓ pasa
+de perilla, ← → cambia el valor. Abajo se lee el nombre completo y el valor de la perilla elegida;
+el punto morado en el borde de una perilla es su valor modulado en este momento.
+
 | pestaña | parámetros |
 |---|---|
-| **GRANO** | TAMAÑO (5 ms – 1 s) · TAMAÑO AZAR (cada grano de ¼× a 4×) · DENSIDAD (granos solapados) · IRREGULAR (0 % = ritmo fijo) · PROB. GRANO (los demás se saltan: texturas con huecos) |
-| **FORMA** | ATAQUE · RELEASE (en % del grano) · CURVA (−100 % = subida rápida y blanda, 0 = coseno, +100 % = lenta y percusiva) · REVERSA |
-| **SCAN** | SCAN (dónde leen los granos: en STRETCH dentro del bucle, en LIVE de 0 = ahora a 100 % = 9 s atrás) · VENTANA (el cabezal da vueltas solo dentro de este trozo del bucle, desde SCAN) · DISPERSIÓN (*spread*) · TRANSITORIOS (probabilidad de que un grano empiece justo en un ataque del audio: la percusión conserva su golpe) · RETARDO (LIVE) |
-| **STRETCH** | MODO (LIVE / STRETCH) · VELOCIDAD · FREEZE (freno 0–100 %: 100 % = cabezal detenido) · INERCIA (la velocidad cambia como una cinta, hasta 3 s) · CAPTURA |
-| **TONO** | TONO (transposición) · ESCALA · PROB. TONO · RANGO · GLISSANDO (ver abajo) |
-| **TONO 2** | DERIVA · TONO X DIST. · DESAFINACIÓN · TONO LIBRE (al azar, sin escala) |
-| **COLOR** | FILTRO GRANO (probabilidad de que un grano pase por un paso banda propio, con frecuencia al azar) · RESON. GRANO · CRUSH (probabilidad de bits y muestreo bajos) · CRUSH INTENS. · SATURACIÓN |
-| **MEZCLA** | **DRY/WET** · FEEDBACK (LIVE) · CORTE · RESONANCIA (filtro paso bajos general) |
-| **ESTÉREO** | PANEO AZAR · PANEO ALTERNO (izquierda, derecha, izquierda…) · ANCHO (0 = mono, 100 % = original, 200 % = muy ancho) · ROTACIÓN (gira la imagen) · GRAVES MONO (por debajo de esta frecuencia, en mono) |
-| **MOTION** | TRAYECTORIA (péndulo, círculo, ocho, espiral, azar) · VELOCIDAD · PROFUNDIDAD · DELANTE/ATRÁS |
-| **DELAY** | TIEMPO (10 ms – 2 s; al modularlo suena como una cinta) · FEEDBACK · TONO · PING-PONG · NIVEL |
-| **REVERB** | MEZCLA · DECAY (0,3 – 30 s) · AMORTIG. · CONGELAR (la cola queda sostenida y no entra nada nuevo) · MODULACIÓN |
-| **LFO 1 / 2 / 3** | FORMA (seno, triángulo, rampas, cuadrada, azar S&H, azar suave) · VELOCIDAD (0,01 – 30 Hz) · NIVEL · SIMETRÍA · REINICIO (libre, al atrapar, botón L, botón R, al freeze) |
-| **MORPH** | MEMORIA A · MEMORIA B · MORPH A>B |
+| **GRANO** | TAMAÑO (5 ms – 1 s) · TAMAÑO AZAR (cada grano de ¼× a 4×) · DENSIDAD (granos solapados) · IRREGULAR (0 % = ritmo fijo) · PROB. GRANO (los demás se saltan: texturas con huecos) · ATAQUE · RELEASE (en % del grano) · CURVA (−100 % = subida rápida y blanda, 0 = coseno, +100 % = lenta y percusiva) · REVERSA |
+| **SCAN** | SCAN (dónde leen los granos: en STRETCH dentro del bucle, en LIVE de 0 = ahora a 100 % = 9 s atrás) · VENTANA (el cabezal da vueltas solo dentro de este trozo del bucle, desde SCAN) · DISPERSIÓN (*spread*) · TRANSITORIOS (probabilidad de que un grano empiece justo en un ataque del audio) · RETARDO (LIVE) · MODO (LIVE / STRETCH) · VELOCIDAD · FREEZE (freno 0–100 %: 100 % = cabezal detenido) · INERCIA (la velocidad cambia como una cinta, hasta 3 s) · CAPTURA |
+| **TONO** | TONO (transposición) · ESCALA · PROB. TONO · RANGO · GLISSANDO · DERIVA · TONO X DIST. · DESAFINACIÓN · TONO LIBRE (ver abajo) |
+| **COLOR** | FILTRO GRANO (probabilidad de que un grano pase por un paso banda propio) · RESON. GRANO · CRUSH (probabilidad de bits y muestreo bajos) · CRUSH INTENS. · SATURACIÓN · **DRY/WET** · FEEDBACK (LIVE) · CORTE · RESONANCIA (filtro paso bajos general) |
+| **ROBOT** | ROBOT (mezcla) · TONO ROBOT (30 – 800 Hz: la voz queda con esa altura fija, como un vocoder de robot) · CAOS (de robot limpio a susurro/ruido) · FORMANTE (±12 st: voz más grande o más chica sin cambiar la nota) · ANILLO (mezcla del modulador en anillo) · ANILLO HZ (1 – 3000 Hz: de trémolo a metálico) · DIEZMAR (baja la frecuencia de muestreo: digital, sucio) · POSICIÓN FX (ver abajo) |
+| **ESPECTRAL** | ESPECTRAL (mezcla) · CONGELAR (sostiene el espectro: 100 % = nota infinita) · DIFUMINAR (los armónicos se esparcen en el tiempo: niebla) · DESPLAZAR (±2000 Hz: mueve todas las frecuencias por igual, suena inarmónico/metálico) · ESTIRAR (escala el espectro: −100 % = la mitad, +100 % = el doble) · LIMPIAR (quita lo débil: deja solo los parciales fuertes, o "agua" digital) · INCLINAR (±12 dB/oct: más oscuro o más brillante) |
+| **RESONADOR** | RESONADOR (mezcla) · NOTA (30 – 2000 Hz) · ACORDE (unísono, octavas, quintas, mayor, menor, sus4, séptima, cluster, armónicos) · FEEDBACK (±99 %: el retardo cortito que se vuelve tono; negativo = sólo armónicos impares, más hueco/clarinete) · AMORTIG. (brillo de la resonancia) · ABRIR (desafina las voces, 0 – 50 cents) · EXCITAR (satura lo que entra al resonador) |
+| **ESTÉREO** | PANEO AZAR · PANEO ALTERNO · ANCHO (0 = mono, 100 % = original, 200 % = muy ancho) · ROTACIÓN · GRAVES MONO · TRAYECTORIA (MOTION: péndulo, círculo, ocho, espiral, azar) · VELOCIDAD · PROFUNDIDAD · DELANTE/ATRÁS |
+| **DLY+REV** | DELAY: TIEMPO (10 ms – 2 s) · FEEDBACK · TONO · PING-PONG · NIVEL — REVERB: MEZCLA · DECAY (0,3 – 30 s) · AMORTIG. · CONGELAR · MODULACIÓN |
+| **LFO 1+2**, **LFO3+MRF** | cada LFO: FORMA (seno, triángulo, rampas, cuadrada, azar S&H, azar suave) · VELOCIDAD (0,01 – 30 Hz) · NIVEL · SIMETRÍA · REINICIO; arriba el primero, abajo el segundo. En LFO3+MRF, abajo: MEMORIA A · MEMORIA B · MORPH A>B |
 | **MEMORIA** | elegir 1–8 · CARGAR · GUARDAR |
 | **ENTRADA** | ENTRADA (micrófono, interfaz USB, archivos `.wav` de `samples/`) · GANANCIA IN · PUERTA · VOLUMEN · GRABAR SALIDA |
 | **AUDIO** | SISTEMA (pulseaudio, pipewire, alsa…) · ENTRADA · CANALES ENTRADA (1+2, 3+4… o un canal suelto en mono) · SALIDA (dispositivo) · CANALES SALIDA |
+| **BOTONES** | qué botón hace cada acción (ver arriba) |
+| **CAPAS** | botón de la 2.ª capa de cada joystick |
 | **SIST.** | JOY IZQ / DER (DIRECTO: al soltar vuelve a 0; RETENER: se queda) · SUAVIZ. JOY · RAMPA BOTONES · PÁGINAS CON |
 
 Los parámetros en gris no hacen nada en el modo actual: por ejemplo, VELOCIDAD en LIVE.
+
+**POSICIÓN FX** (en ROBOT) dice dónde van ROBOT, ESPECTRAL y RESONADOR: GRANOS (procesan los
+granos, antes de DRY/WET), ENTRADA (procesan lo que entra, antes de granular: los granos toman
+la voz ya robotizada) o SALIDA (todo, después del delay y la reverb). Los tres efectos son
+independientes y todos sus parámetros se pueden modular con LFO, joysticks y botones. Con las
+mezclas a 0 % no gastan CPU.
+
+Ideas:
+- **Voz robot clásica**: ROBOT 100 %, TONO ROBOT 110 Hz; rutea JOY DER Y → TONO ROBOT para cantar.
+- **Robot que se desarma**: LFO lento → CAOS y → FORMANTE.
+- **Resonador de cuerdas**: RESONADOR 70 %, ACORDE MENOR, FEEDBACK 92 %, JOY IZQ X → NOTA.
+- **Voz de tubo / clarinete**: FEEDBACK −90 %, AMORTIG. 3 kHz.
+- **Nube espectral**: ESPECTRAL 100 %, DIFUMINAR 70 %, CONGELAR mapeado a BOTÓN L HOLD.
+- **Metal**: DESPLAZAR +350 Hz con ANILLO 40 %.
 
 ## Tono sin que suene a escala
 
