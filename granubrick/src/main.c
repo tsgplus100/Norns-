@@ -28,6 +28,8 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <stddef.h>
+#include <unistd.h>
 
 #include "engine.h"
 #include "font.h"
@@ -78,12 +80,17 @@ static const char *BIND_KEY[NBIND] = {"freeze", "info", "volver", "grabar", "atr
                                       "capa_izq", "capa_der"};
 static int g_bk[NBIND], g_bv[NBIND], g_learn = -1;
 static Uint32 g_learn_eat;
+/* Knulli: A B X Y según lo impreso en la consola (A derecha, B abajo, X arriba, Y izquierda);
+ * SDL los numera por posición (A abajo, B derecha...). GB_SWAP_AB=0: nombres por posición */
+static int g_swap_ab = 1, g_bver;
+static int face_sdl(int lab) { /* 0 A, 1 B, 2 X, 3 Y impresos -> botón SDL */
+  static const int sw[4] = {SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_Y, SDL_CONTROLLER_BUTTON_X};
+  return g_swap_ab ? sw[lab] : lab;
+}
 static void bind_default(int i, int *k, int *v) {
-  static const int dk[NBIND] = {3, 3, 3, 3, 0, 0, 0, 0, 0};
-  static const int dv[NBIND] = {SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_B,
-                                SDL_CONTROLLER_BUTTON_Y, 0, 0, 0, 0, 0};
-  *k = dk[i];
-  *v = dv[i];
+  static const int lab[NBIND] = {0, 2, 1, 3, -1, -1, -1, -1, -1}; /* FREEZE A, INFO X, VOLVER B, GRABAR Y */
+  *k = lab[i] >= 0 ? 3 : 0;
+  *v = lab[i] >= 0 ? face_sdl(lab[i]) : 0;
 }
 static void bind_reset_all(void) {
   for (int i = 0; i < NBIND; i++) bind_default(i, &g_bk[i], &g_bv[i]);
@@ -95,6 +102,8 @@ static int bind_match(int kind, int val) {
   return -1;
 }
 static const char *ctl_btn_name(int b) {
+  static const char *face[4] = {"B", "A", "Y", "X"}; /* impreso, para SDL A B X Y */
+  if (g_swap_ab && b >= 0 && b < 4) return face[b];
   static const char *n[] = {"A", "B", "X", "Y", "SELECT", "MENU", "START", "L3", "R3", "L1", "R1",
                             "ARRIBA", "ABAJO", "IZQ.", "DER.", "MISC", "P1", "P2", "P3", "P4", "TOUCH"};
   return b >= 0 && b < (int)(sizeof n / sizeof n[0]) ? n[b] : "?";
@@ -263,6 +272,278 @@ static int alsa_load(void) {
   return A.ok > 0;
 }
 
+/* ---- tarjeta tomada directo: (1) PipeWire la suelta (perfil "off") y se le devuelve al salir;
+ * (2) el mixer interno de las interfaces USB: hay interfaces que tras reconectarse o dormir dejan
+ * la captura en -127 dB o apagada (la entrada se ve conectada pero no suena): se ponen los
+ * interruptores en ON y los volúmenes en 0 dB, y se revisa cada 2 s; (3) en el códec de la Brick
+ * el DAC puede estar en 0 sin PipeWire: se sube a 0 dB y se restaura al salir. */
+static char g_in_card[32], g_out_card[32]; /* tarjetas abiertas directo por ALSA */
+typedef struct _snd_mixer snd_mixer_t;
+typedef struct _snd_mixer_elem snd_mixer_elem_t;
+static struct {
+  int ok;
+  int (*open)(snd_mixer_t **, int);
+  int (*attach)(snd_mixer_t *, const char *);
+  int (*reg)(snd_mixer_t *, void *, void *);
+  int (*load)(snd_mixer_t *);
+  int (*close)(snd_mixer_t *);
+  int (*handle_events)(snd_mixer_t *);
+  snd_mixer_elem_t *(*first)(snd_mixer_t *);
+  snd_mixer_elem_t *(*next)(snd_mixer_elem_t *);
+  const char *(*name)(snd_mixer_elem_t *);
+  int (*active)(snd_mixer_elem_t *);
+  int (*has_csw)(snd_mixer_elem_t *), (*has_cvol)(snd_mixer_elem_t *);
+  int (*has_psw)(snd_mixer_elem_t *), (*has_pvol)(snd_mixer_elem_t *);
+  int (*set_csw)(snd_mixer_elem_t *, int), (*set_psw)(snd_mixer_elem_t *, int);
+  int (*get_csw)(snd_mixer_elem_t *, int, int *), (*get_psw)(snd_mixer_elem_t *, int, int *);
+  int (*c_dbr)(snd_mixer_elem_t *, long *, long *), (*p_dbr)(snd_mixer_elem_t *, long *, long *);
+  int (*c_vr)(snd_mixer_elem_t *, long *, long *), (*p_vr)(snd_mixer_elem_t *, long *, long *);
+  int (*c_getdb)(snd_mixer_elem_t *, int, long *), (*p_getdb)(snd_mixer_elem_t *, int, long *);
+  int (*c_setdb)(snd_mixer_elem_t *, long, int), (*p_setdb)(snd_mixer_elem_t *, long, int);
+  int (*c_getv)(snd_mixer_elem_t *, int, long *), (*p_getv)(snd_mixer_elem_t *, int, long *);
+  int (*c_setv)(snd_mixer_elem_t *, long), (*p_setv)(snd_mixer_elem_t *, long);
+} M;
+
+static int mixer_load(void) {
+  if (M.ok) return M.ok > 0;
+  void *h = dlopen("libasound.so.2", RTLD_NOW);
+  M.ok = -1;
+  if (!h) return 0;
+#define MS(f, n) *(void **)(&M.f) = dlsym(h, n)
+  MS(open, "snd_mixer_open"); MS(attach, "snd_mixer_attach"); MS(reg, "snd_mixer_selem_register");
+  MS(load, "snd_mixer_load"); MS(close, "snd_mixer_close"); MS(handle_events, "snd_mixer_handle_events");
+  MS(first, "snd_mixer_first_elem"); MS(next, "snd_mixer_elem_next");
+  MS(name, "snd_mixer_selem_get_name"); MS(active, "snd_mixer_selem_is_active");
+  MS(has_csw, "snd_mixer_selem_has_capture_switch"); MS(has_cvol, "snd_mixer_selem_has_capture_volume");
+  MS(has_psw, "snd_mixer_selem_has_playback_switch"); MS(has_pvol, "snd_mixer_selem_has_playback_volume");
+  MS(set_csw, "snd_mixer_selem_set_capture_switch_all"); MS(set_psw, "snd_mixer_selem_set_playback_switch_all");
+  MS(get_csw, "snd_mixer_selem_get_capture_switch"); MS(get_psw, "snd_mixer_selem_get_playback_switch");
+  MS(c_dbr, "snd_mixer_selem_get_capture_dB_range"); MS(p_dbr, "snd_mixer_selem_get_playback_dB_range");
+  MS(c_vr, "snd_mixer_selem_get_capture_volume_range"); MS(p_vr, "snd_mixer_selem_get_playback_volume_range");
+  MS(c_getdb, "snd_mixer_selem_get_capture_dB"); MS(p_getdb, "snd_mixer_selem_get_playback_dB");
+  MS(c_setdb, "snd_mixer_selem_set_capture_dB_all"); MS(p_setdb, "snd_mixer_selem_set_playback_dB_all");
+  MS(c_getv, "snd_mixer_selem_get_capture_volume"); MS(p_getv, "snd_mixer_selem_get_playback_volume");
+  MS(c_setv, "snd_mixer_selem_set_capture_volume_all"); MS(p_setv, "snd_mixer_selem_set_playback_volume_all");
+#undef MS
+  void **f = (void **)&M.open;
+  for (size_t i = 0; i < (sizeof M - offsetof(__typeof__(M), open)) / sizeof(void *); i++)
+    if (!f[i]) return 0;
+  M.ok = 1;
+  return 1;
+}
+
+/* id de tarjeta de "plughw:CARD=id,DEV=0" (o "" si no es una tarjeta) */
+static void dev_card(const char *dev, char *id, size_t n) {
+  const char *c = dev ? strstr(dev, "CARD=") : NULL;
+  id[0] = 0;
+  if (!c) return;
+  snprintf(id, n, "%s", c + 5);
+  char *e = strchr(id, ',');
+  if (e) *e = 0;
+}
+static int card_index(const char *id) {
+  char p[96], l[32];
+  snprintf(p, sizeof p, "/proc/asound/%s", id);
+  ssize_t k = readlink(p, l, sizeof l - 1);
+  if (k <= 0) return -1;
+  l[k] = 0;
+  return strncmp(l, "card", 4) ? -1 : atoi(l + 4);
+}
+static int is_codec(const char *id) { return strstr(id, "codec") || strstr(id, "Codec"); }
+
+/* volumen original del DAC del códec, para devolverlo */
+#define MAX_SAVED 16
+static struct { char card[32], elem[48]; long db, raw; int usedb; } g_msave[MAX_SAVED];
+static int g_nmsave;
+
+/* ajusta el mixer de la tarjeta. capture/playback: qué se va a usar */
+static void mixer_fix(const char *id, int capture, int playback, int verbose) {
+  if (!id[0] || !mixer_load()) return;
+  snd_mixer_t *mx;
+  char hw[64];
+  snprintf(hw, sizeof hw, "hw:CARD=%s", id);
+  if (M.open(&mx, 0) < 0) return;
+  if (M.attach(mx, hw) < 0 || M.reg(mx, NULL, NULL) < 0 || M.load(mx) < 0) { M.close(mx); return; }
+  int codec = is_codec(id);
+  for (snd_mixer_elem_t *e = M.first(mx); e; e = M.next(e)) {
+    if (!M.active(e)) continue;
+    const char *nm = M.name(e);
+    long mn, mxv, v;
+    if (capture) {
+      int sw = 1;
+      if (M.has_csw(e) && M.get_csw(e, 0, &sw) == 0 && !sw) {
+        M.set_csw(e, 1);
+        if (verbose) printf("mixer %s: \"%s\" captura ON\n", id, nm);
+      }
+      /* volumen de captura de interfaces USB: a 0 dB si está más bajo de -20 dB (el -127 de las UMC) */
+      if (!codec && M.has_cvol(e) && M.c_dbr(e, &mn, &mxv) == 0 && M.c_getdb(e, 0, &v) == 0 && v < -2000) {
+        M.c_setdb(e, mxv < 0 ? mxv : 0, 0);
+        if (verbose) printf("mixer %s: \"%s\" captura %.1f dB -> %.1f dB\n", id, nm, v / 100.0, (mxv < 0 ? mxv : 0) / 100.0);
+      } else if (!codec && M.has_cvol(e) && M.c_dbr(e, &mn, &mxv) != 0 && M.c_vr(e, &mn, &mxv) == 0 &&
+                 mxv > mn && M.c_getv(e, 0, &v) == 0 && v == mn) { /* sin dB: en el mínimo -> 3/4 */
+        M.c_setv(e, mn + (mxv - mn) * 3 / 4);
+        if (verbose) printf("mixer %s: \"%s\" captura %ld -> %ld\n", id, nm, v, mn + (mxv - mn) * 3 / 4);
+      }
+    }
+    if (playback) {
+      int sw = 1;
+      if (M.has_psw(e) && M.get_psw(e, 0, &sw) == 0 && !sw && (!codec || strstr(nm, "DAC"))) {
+        M.set_psw(e, 1);
+        if (verbose) printf("mixer %s: \"%s\" salida ON\n", id, nm);
+      }
+      int dac = codec ? strstr(nm, "DAC") != NULL : 1;
+      if (dac && M.has_pvol(e)) {
+        int hasdb = M.p_dbr(e, &mn, &mxv) == 0 && mxv > mn;
+        long target = mxv < 0 ? mxv : 0;
+        if (hasdb && M.p_getdb(e, 0, &v) == 0 && v < (codec ? target - 50 : -2000)) {
+          if (codec && g_nmsave < MAX_SAVED) {
+            int dup = 0;
+            for (int i = 0; i < g_nmsave; i++) dup |= !strcmp(g_msave[i].card, id) && !strcmp(g_msave[i].elem, nm);
+            if (!dup) {
+              snprintf(g_msave[g_nmsave].card, sizeof g_msave[0].card, "%s", id);
+              snprintf(g_msave[g_nmsave].elem, sizeof g_msave[0].elem, "%s", nm);
+              g_msave[g_nmsave].db = v;
+              g_msave[g_nmsave].usedb = 1;
+              g_nmsave++;
+            }
+          }
+          M.p_setdb(e, target, 0);
+          if (verbose) printf("mixer %s: \"%s\" salida %.1f dB -> %.1f dB\n", id, nm, v / 100.0, target / 100.0);
+        } else if (!hasdb && codec && M.p_vr(e, &mn, &mxv) == 0 && M.p_getv(e, 0, &v) == 0 && v == mn && g_nmsave < MAX_SAVED) {
+          snprintf(g_msave[g_nmsave].card, sizeof g_msave[0].card, "%s", id);
+          snprintf(g_msave[g_nmsave].elem, sizeof g_msave[0].elem, "%s", nm);
+          g_msave[g_nmsave].raw = v;
+          g_msave[g_nmsave].usedb = 0;
+          g_nmsave++;
+          M.p_setv(e, mn + (mxv - mn) * 3 / 4);
+          if (verbose) printf("mixer %s: \"%s\" salida %ld -> %ld\n", id, nm, v, mn + (mxv - mn) * 3 / 4);
+        }
+      }
+    }
+  }
+  M.close(mx);
+}
+
+/* todas las tarjetas USB (sea cual sea el sistema de audio): captura y salida audibles */
+static void mixer_fix_usb(int verbose) {
+  DIR *d = opendir("/proc/asound");
+  if (!d) return;
+  struct dirent *de;
+  while ((de = readdir(d))) {
+    if (strncmp(de->d_name, "card", 4)) continue;
+    char p[300], id[64] = "";
+    snprintf(p, sizeof p, "/proc/asound/%s/usbid", de->d_name);
+    if (access(p, F_OK) != 0) continue;
+    snprintf(p, sizeof p, "/proc/asound/%s/id", de->d_name);
+    FILE *f = fopen(p, "r");
+    if (!f) continue;
+    if (fgets(id, sizeof id, f)) id[strcspn(id, "\r\n")] = 0;
+    fclose(f);
+    if (id[0]) mixer_fix(id, 1, 1, verbose);
+  }
+  closedir(d);
+}
+
+static void mixer_restore(void) {
+  if (!g_nmsave || !mixer_load()) return;
+  for (int i = 0; i < g_nmsave; i++) {
+    snd_mixer_t *mx;
+    char hw[64];
+    snprintf(hw, sizeof hw, "hw:CARD=%s", g_msave[i].card);
+    if (M.open(&mx, 0) < 0) continue;
+    if (M.attach(mx, hw) == 0 && M.reg(mx, NULL, NULL) == 0 && M.load(mx) == 0)
+      for (snd_mixer_elem_t *e = M.first(mx); e; e = M.next(e))
+        if (!strcmp(M.name(e), g_msave[i].elem)) {
+          if (g_msave[i].usedb) M.p_setdb(e, g_msave[i].db, 0);
+          else M.p_setv(e, g_msave[i].raw);
+        }
+    M.close(mx);
+  }
+  g_nmsave = 0;
+}
+
+/* PipeWire / Pulse: se apaga el perfil de la tarjeta para que la suelte */
+#define PW_FILE "/tmp/granubrick_pw_released"
+static struct { char card[32], name[160], prof[96]; } g_pw[4];
+static int g_npw;
+
+static void pactl_env(void) {
+  if (!getenv("XDG_RUNTIME_DIR")) setenv("XDG_RUNTIME_DIR", "/var/run", 0);
+  if (!getenv("PULSE_SERVER") && access("/var/run/pulse/native", F_OK) == 0)
+    setenv("PULSE_SERVER", "unix:/var/run/pulse/native", 0);
+}
+static int sh_ok(const char *cmd) {
+  int r = system(cmd);
+  return r == 0;
+}
+
+static void pw_save_file(void) {
+  FILE *f = fopen(PW_FILE, "w");
+  if (!f) return;
+  for (int i = 0; i < g_npw; i++) fprintf(f, "%s %s\n", g_pw[i].name, g_pw[i].prof);
+  fclose(f);
+  if (!g_npw) remove(PW_FILE);
+}
+
+/* busca en "pactl list cards" la tarjeta con alsa.card = idx: nombre y perfil activo */
+static int pw_find(int idx, char *found, size_t fn, char *fprof, size_t fpn) {
+  pactl_env();
+  FILE *p = popen("LC_ALL=C pactl list cards 2>/dev/null", "r");
+  if (!p) return 0;
+  char line[512], name[160] = "", prof[96] = "";
+  int cur = -1;
+  found[0] = fprof[0] = 0;
+  for (int more = 1; more;) {
+    more = fgets(line, sizeof line, p) != NULL;
+    if (!more) strcpy(line, "Card #fin");
+    char *t = line;
+    while (*t == ' ' || *t == '\t') t++;
+    t[strcspn(t, "\r\n")] = 0;
+    if (!strncmp(t, "Card #", 6)) {
+      if (cur == idx && !found[0]) { snprintf(found, fn, "%s", name); snprintf(fprof, fpn, "%s", prof); }
+      cur = -1, name[0] = prof[0] = 0;
+    } else if (!strncmp(t, "Name: ", 6)) snprintf(name, sizeof name, "%s", t + 6);
+    else if (!strncmp(t, "alsa.card = \"", 13)) cur = atoi(t + 13);
+    else if (!strncmp(t, "Active Profile: ", 16)) snprintf(prof, sizeof prof, "%s", t + 16);
+  }
+  pclose(p);
+  return found[0] != 0;
+}
+
+static void pw_release(const char *id) {
+  if (!id[0] || g_npw >= 4) return;
+  for (int i = 0; i < g_npw; i++)
+    if (!strcmp(g_pw[i].card, id)) return;
+  int idx = card_index(id);
+  if (idx < 0) return;
+  char found[160], fprof[96];
+  if (!pw_find(idx, found, sizeof found, fprof, sizeof fprof)) return;
+  if (!found[0] || !fprof[0] || !strcmp(fprof, "off") || strchr(found, '\'')) return;
+  char cmd[320];
+  snprintf(cmd, sizeof cmd, "LC_ALL=C pactl set-card-profile '%s' off 2>/dev/null", found);
+  if (!sh_ok(cmd)) return;
+  snprintf(g_pw[g_npw].card, sizeof g_pw[0].card, "%s", id);
+  snprintf(g_pw[g_npw].name, sizeof g_pw[0].name, "%s", found);
+  snprintf(g_pw[g_npw].prof, sizeof g_pw[0].prof, "%s", fprof);
+  g_npw++;
+  pw_save_file();
+  printf("PipeWire soltó %s (perfil %s)\n", found, fprof);
+  SDL_Delay(300);
+}
+
+/* devuelve a PipeWire las tarjetas que ya no se usan (keep_a / keep_b: en uso) */
+static void pw_restore_except(const char *keep_a, const char *keep_b) {
+  for (int i = 0; i < g_npw;) {
+    if ((keep_a && !strcmp(g_pw[i].card, keep_a)) || (keep_b && !strcmp(g_pw[i].card, keep_b))) { i++; continue; }
+    char cmd[320];
+    snprintf(cmd, sizeof cmd, "LC_ALL=C pactl set-card-profile '%s' '%s' 2>/dev/null", g_pw[i].name, g_pw[i].prof);
+    sh_ok(cmd);
+    printf("PipeWire recupera %s (%s)\n", g_pw[i].name, g_pw[i].prof);
+    g_pw[i] = g_pw[--g_npw];
+  }
+  pw_save_file();
+}
+
 static int alsa_thread(void *u) {
   (void)u;
   static float buf[256 * 32];
@@ -281,11 +562,16 @@ static int alsa_thread(void *u) {
 static void alsa_close(void) {
   if (g_athr) { atomic_store(&g_arun, 0); SDL_WaitThread(g_athr, NULL); g_athr = NULL; }
   if (g_apcm) { A.close(g_apcm); g_apcm = NULL; }
+  g_in_card[0] = 0;
 }
 
 /* abre "plughw:CARD=id,DEV=0" con nch canales (plug convierte formato y frecuencia) */
 static int alsa_open(const char *dev, int nch, char *err, size_t esz) {
   if (!alsa_load()) { snprintf(err, esz, "no hay libasound"); return -1; }
+  char cid[32];
+  dev_card(dev, cid, sizeof cid);
+  snprintf(g_in_card, sizeof g_in_card, "%s", cid);
+  pw_release(cid);
   int r = -1;
   for (int tr = 0; tr < 10; tr++) { /* ocupada: se reintenta ~5 s */
     if (tr) SDL_Delay(500);
@@ -296,6 +582,7 @@ static int alsa_open(const char *dev, int nch, char *err, size_t esz) {
   r = A.set_params(g_apcm, SND_FLOAT_LE, SND_RW_INTERLEAVED, (unsigned)nch, GB_SR, 1, 20000);
   if (r < 0) { snprintf(err, esz, "%s", A.strerror(r)); A.close(g_apcm); g_apcm = NULL; return -1; }
   g_in_nch = nch;
+  mixer_fix(cid, 1, 0, 1);
   atomic_store(&g_arun, 1);
   g_athr = SDL_CreateThread(alsa_thread, "alsa-in", NULL);
   return 0;
@@ -396,10 +683,15 @@ static int alsa_out_thread(void *u) {
 static void alsa_out_close(void) {
   if (g_aothr) { atomic_store(&g_aorun, 0); SDL_WaitThread(g_aothr, NULL); g_aothr = NULL; }
   if (g_aout) { A.close(g_aout); g_aout = NULL; }
+  g_out_card[0] = 0;
 }
 
 static int alsa_out_open(const char *dev, int nch, char *err, size_t esz) {
   if (!alsa_load()) { snprintf(err, esz, "no hay libasound"); return -1; }
+  char cid[32];
+  dev_card(dev, cid, sizeof cid);
+  snprintf(g_out_card, sizeof g_out_card, "%s", cid);
+  pw_release(cid);
   int r = -1;
   for (int tr = 0; tr < 10; tr++) {
     if (tr) SDL_Delay(500);
@@ -412,6 +704,7 @@ static int alsa_out_open(const char *dev, int nch, char *err, size_t esz) {
   r = A.set_params(g_aout, SND_FLOAT_LE, SND_RW_INTERLEAVED, (unsigned)nch, GB_SR, 1, lat);
   if (r < 0) { snprintf(err, esz, "%s", A.strerror(r)); A.close(g_aout); g_aout = NULL; return -1; }
   if (!g_amx) g_amx = SDL_CreateMutex();
+  mixer_fix(cid, 0, 1, 1);
   g_out_nch = nch;
   atomic_store(&g_aorun, 1);
   g_aothr = SDL_CreateThread(alsa_out_thread, "alsa-out", NULL);
@@ -868,6 +1161,8 @@ static int read_settings(const char *path, float *p, float (*mod)[P_COUNT], int 
         int bi = -1;
         for (int i = 0; i < NBIND; i++)
           if (!strcmp(k, BIND_KEY[i]) || (!strncmp(k, "boton_", 6) && !strcmp(k + 6, BIND_KEY[i]))) bi = i;
+        if (!strcmp(k, "botones_v")) { g_bver = atoi(v); continue; }
+        if (bi >= 0 && bi < B_LAYER_L && g_bver < 2) continue; /* versión vieja: nombres por posición */
         if (bi >= 0) {
           char kind[16];
           int val = 0;
@@ -925,6 +1220,7 @@ static void save_cfg(void) {
   if (g_cur_src >= 0) fprintf(f, "source %s\n", g_src[g_cur_src].name);
   if (g_cur_drv >= 0) fprintf(f, "audio %s\n", g_drvs[g_cur_drv]);
   if (g_cur_out > 0) fprintf(f, "salida %s\n", g_outs[g_cur_out]);
+  fprintf(f, "botones_v 2\n");
   for (int i = 0; i < NBIND; i++) {
     static const char *kn[4] = {"nada", "joy", "tecla", "ctl"};
     if (i >= B_LAYER_L) { if (g_bk[i]) fprintf(f, "%s %s %d\n", BIND_KEY[i], kn[g_bk[i]], g_bv[i]); }
@@ -2203,7 +2499,7 @@ static void on_joy_button(SDL_JoystickID which, int raw, int down) {
   if (gc) return;
   int a = map_joy(raw);
   if (face_cb(a) >= 0) {
-    i = bind_match(3, face_cb(a));
+    i = bind_match(3, face_sdl(face_cb(a)));
     if (i >= 0) bind_fire(i, down);
     return;
   }
@@ -2221,7 +2517,7 @@ static void on_key(SDL_Keycode k, int down) {
   int i = bind_match(2, k);
   if (i >= 0) { bind_fire(i, down); return; }
   int a = map_key(k);
-  if (face_cb(a) >= 0) { on_ctl_button(0, face_cb(a), down, 1); return; }
+  if (face_cb(a) >= 0) { on_ctl_button(0, face_sdl(face_cb(a)), down, 1); return; }
   if (down) press(a);
   else release(a);
 }
@@ -2249,8 +2545,10 @@ int main(int argc, char **argv) {
   if (g_block > 2048) g_block = 2048;
 
   if (gb_init(&E)) { fprintf(stderr, "sin memoria\n"); return 1; }
+  if (getenv("GB_SWAP_AB") && !strcmp(getenv("GB_SWAP_AB"), "0")) g_swap_ab = 0;
   bind_reset_all();
   load_cfg();
+  if (!shot && !list) mixer_fix_usb(1);
 
   Uint32 sub = SDL_INIT_VIDEO | (shot ? 0 : SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK);
   if (SDL_Init(sub) < 0) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
@@ -2472,6 +2770,14 @@ int main(int argc, char **argv) {
     morph_update();
     orec_drain();
     Uint32 now = SDL_GetTicks();
+    { /* cada 2 s: mixer de la interfaz (vuelve a -127 dB tras dormir) y tarjetas que ya no se usan */
+      static Uint32 next_mx;
+      if (SDL_TICKS_PASSED(now, next_mx)) {
+        next_mx = now + 2000;
+        mixer_fix_usb(1);
+        if (g_npw) pw_restore_except(g_in_card[0] ? g_in_card : NULL, g_out_card[0] ? g_out_card : NULL);
+      }
+    }
     if (g_held != A_NONE && SDL_TICKS_PASSED(now, g_held_next)) {
       act(g_held);
       g_held_next = now + 45;
@@ -2487,6 +2793,8 @@ int main(int argc, char **argv) {
   alsa_out_close();
   if (g_cap) SDL_CloseAudioDevice(g_cap);
   alsa_close();
+  mixer_restore();
+  pw_restore_except(NULL, NULL);
   SDL_Quit();
   gb_free(&E);
   return 0;

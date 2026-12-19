@@ -14,6 +14,11 @@ OUT="$DIR/diagnostico.txt"
   echo; echo "=== dispositivos de reproducción (aplay -l)"; aplay -l 2>&1
   echo; echo "=== PipeWire / Pulse (fuentes)"
   (pactl list short sources; pactl list short sinks; wpctl status) 2>&1 | head -80
+  echo; echo "=== tarjetas en PipeWire (perfil activo)"
+  (export LC_ALL=C XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/var/run}; [ -S /var/run/pulse/native ] && export PULSE_SERVER=unix:/var/run/pulse/native
+   pactl list cards | grep -E "Card #|Name:|alsa.card =|Active Profile") 2>&1 | head -40
+  echo; echo "=== mixer de cada tarjeta (amixer)"
+  for c in /proc/asound/card[0-9]*; do n=${c##*card}; echo "-- tarjeta $n: $(cat $c/id 2>/dev/null)"; amixer -c "$n" scontents 2>&1 | head -60; done
   echo; echo "=== USB"; lsusb 2>&1
   echo; echo "=== módulo snd-usb-audio"
   (lsmod | grep -i snd_usb) 2>&1; ls /lib/modules/*/kernel/sound/usb 2>&1 | head

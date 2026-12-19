@@ -53,8 +53,9 @@ página **BOTONES** cada acción tiene su botón: FREEZE, INFO, VOLVER, GRABAR B
 (sirven A B X Y, L1/R1, L3/R3, los dos botones de debajo de la pantalla, teclas…). **←** vuelve al
 botón por defecto; otra vez **←** la deja sin botón. Un botón hace una sola cosa: si lo asignas a
 otra acción, deja la anterior. ATRAPAR y MODO vienen sin botón. La línea de ayuda de abajo muestra
-siempre los botones actuales. Los nombres A/B/X/Y son los de SDL (por posición, estilo Xbox); si
-en la Brick no coinciden con lo impreso, da igual: se asignan pulsando.
+siempre los botones actuales. A/B/X/Y son los **impresos en la Brick** (como en Knulli: A a la
+derecha, B abajo, X arriba, Y a la izquierda). Si tu mando los nombra por posición (estilo Xbox),
+pon `export GB_SWAP_AB=0` en `GranuBrick.sh`.
 
 **¿Otros botones para la 2.ª capa?** (por ejemplo los dos que hay justo debajo de la pantalla):
 página **CAPAS** → CAPA 2 STICK IZQ / DER → **→** y pulsa el botón que quieras. **←** vuelve a
@@ -235,6 +236,20 @@ También puedes entrar por SSH (`ssh root@knulli`, contraseña de fábrica `linu
 `/userdata/roms/ports/GranuBrick.sh` para ver los mensajes.
 
 ## Interfaces USB: elegir entrada, salida y canales
+
+**Lo que GranuBrick hace solo con las tarjetas de sonido:**
+- **Mixer interno de la interfaz**: hay interfaces (por ejemplo Behringer UMC) que tras
+  reconectarse o despertar dejan su volumen de captura interno en −127 dB: la entrada se ve
+  conectada pero no suena. GranuBrick enciende los interruptores de captura y salida de las
+  interfaces USB y sube a 0 dB los volúmenes que estén por debajo de −20 dB, al arrancar y cada 2 s.
+- **PipeWire suelta la tarjeta**: al usar una tarjeta "(ALSA directo)", GranuBrick apaga su
+  perfil en PipeWire (`pactl set-card-profile … off`) para poder abrirla, y se lo devuelve
+  cuando dejas de usarla o al salir. Si la app se cierra de golpe, `GranuBrick.sh` lo devuelve.
+- **Parlantes de la Brick por ALSA directo**: el DAC del códec puede quedar en 0 sin PipeWire;
+  se sube a 0 dB mientras GranuBrick lo usa y se restaura al salir.
+- **CPU en "performance"** mientras la app está abierta (evita cortes); al salir vuelve a como estaba.
+
+En `granubrick.log` quedan líneas `mixer …` y `PipeWire soltó …` con lo que se cambió.
 
 Página **AUDIO** (la penúltima):
 
