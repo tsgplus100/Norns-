@@ -29,7 +29,9 @@ typedef struct Track {
   uint8_t ov_amp[OV_BINS];
   uint8_t ov_low[OV_BINS];
   float bpm;           // tempo original del archivo (0 = desconocido)
-  double first_beat;   // posición de un golpe de la rejilla, en cuadros
+  double first_beat;   // posición de un golpe 1 de la rejilla, en cuadros
+  int grid_rb;         // la rejilla viene de rekordbox
+  double auto_cue;     // primer memory cue de rekordbox, en cuadros (-1 = no hay)
   char title[160];
   char path[1024];
 } Track;
@@ -112,7 +114,15 @@ void engine_lock(void);
 void engine_unlock(void);
 int deck_out(int d);                       // salida efectiva (si la 2 no está abierta, la 1)
 int decks_share_bus(void);                 // ¿ambos decks a la misma salida y canales?
-void deck_load_async(int d, const char *path);
+// datos que vienen de rekordbox para una pista (todo opcional)
+typedef struct TrackMeta {
+  char title[256];
+  char anlz[512];      // ANLZ0000.DAT con la rejilla y los cues
+  float grid_bpm;      // rejilla del XML
+  double grid_first;   // segundos, -1 = no hay
+  double cue;          // segundos, -1 = no hay
+} TrackMeta;
+void deck_load_async(int d, const char *path, const TrackMeta *meta);
 void deck_poll_loaded(int d);
 void track_free(Track *t);
 double deck_rate(const Deck *dk);         // factor de velocidad respecto a la original
@@ -126,13 +136,56 @@ void deck_set_loop(int d, int on);
 void deck_beat_jump(int d, float beats);
 void deck_update_sync(int d);
 Track *track_load(const char *path, volatile float *progress, char *err, int errlen);
-void track_analyze(Track *t);
+void track_analyze(Track *t, int detect_bpm);
+
+// rekordbox.c
+typedef struct {
+  uint32_t id;
+  char title[160], artist[96], key[8];
+  char path[768];      // ruta del archivo en la Brick ("" = no encontrado)
+  char anlz[384];      // ANLZ0000.DAT ("" = no hay)
+  char loc[768];       // Location original del XML
+  float bpm;
+  float grid_bpm;      // XML: rejilla
+  double grid_first;   // XML: golpe 1 en segundos (-1 = no hay)
+  double cue;          // XML: primer memory cue en segundos (-1 = no hay)
+} RbTrack;
+typedef struct { uint32_t id, parent, sort; int folder; char name[128]; } RbList;
+typedef struct { uint32_t pl, tr, idx; } RbEntry;
+typedef struct {
+  char root[1024];     // raíz del USB, o ruta del XML
+  int is_xml;
+  RbTrack *t; int nt;  // ordenadas por id
+  RbList *l; int nl;
+  RbEntry *e; int ne;  // ordenadas por playlist y posición
+} RbLib;
+int rb_open_pdb(RbLib *lib, const char *root);
+int rb_open_xml(RbLib *lib, const char *xml_path, const char *search_dir);
+int rb_read_anlz(const char *path, float *bpm, double *downbeat_s, double *cue_s);
+RbTrack *rb_track(RbLib *lib, uint32_t id);
+void rb_sort(RbLib *lib);
+void rb_free(RbLib *lib);
+
+// library.c (pestaña BIBLIOTECA)
+void lib_open(void);
+void lib_press(int bt, int focus);
+void lib_hold_scroll(int dir);
+void lib_draw(int focus);
+
+// main.c
+extern char music_dir[1024];
+void app_toast(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void app_cfg_save(void);
+void app_close_menu(void);
+enum { BT_UP, BT_DOWN, BT_LEFT, BT_RIGHT, BT_A, BT_B, BT_X, BT_Y, BT_L1, BT_R1,
+       BT_L2, BT_R2, BT_SELECT, BT_START, BT_MENU, NBT };
 
 // ui.c
 extern SDL_Renderer *R;
 void ui_init(SDL_Renderer *r);
 void ui_text(int x, int y, int scale, SDL_Color c, const char *s);
 int ui_text_w(int scale, const char *s);
+void ui_text_clip(int x, int y, int scale, SDL_Color c, const char *s, int maxw);
 void ui_fill(int x, int y, int w, int h, SDL_Color c);
 void ui_rect(int x, int y, int w, int h, SDL_Color c);
 void ui_line(int x1, int y1, int x2, int y2, SDL_Color c);

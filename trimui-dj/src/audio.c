@@ -154,7 +154,7 @@ static float comb_score(const float *on, int n, double period, double phase) {
   return s;
 }
 
-void track_analyze(Track *t) {
+void track_analyze(Track *t, int detect_bpm) {
   int n = (int)(t->frames / WF_HOP) + 1;
   t->wf_n = n;
   t->wf_amp = calloc(n, 1);
@@ -204,6 +204,12 @@ void track_analyze(Track *t) {
     }
     t->ov_amp[o] = mx;
     t->ov_low[o] = c ? lw / c : 0;
+  }
+
+  if (!detect_bpm) {
+    free(elow);
+    free(eall);
+    return;
   }
 
   // envolvente de ataques (graves pesan más)
@@ -306,6 +312,8 @@ void track_analyze(Track *t) {
 typedef struct {
   int d;
   char path[1024];
+  int has_meta;
+  TrackMeta meta;
 } LoadJob;
 
 static int load_thread(void *arg) {
@@ -315,7 +323,27 @@ static int load_thread(void *arg) {
   Track *t = track_load(job->path, &dk->load_progress, err, sizeof err);
   if (t) {
     dk->load_progress = 0.7f;
-    track_analyze(t);
+    t->auto_cue = -1;
+    // rejilla y cue de rekordbox, si los hay
+    float bpm = 0;
+    double first = -1, cue = -1;
+    if (job->has_meta) {
+      TrackMeta *m = &job->meta;
+      if (m->title[0]) snprintf(t->title, sizeof t->title, "%s", m->title);
+      if (m->anlz[0]) rb_read_anlz(m->anlz, &bpm, &first, &cue);
+      if (bpm <= 0 && m->grid_bpm > 0 && m->grid_first >= 0) {
+        bpm = m->grid_bpm;
+        first = m->grid_first;
+      }
+      if (cue < 0) cue = m->cue;
+    }
+    if (bpm > 0 && first >= 0) {
+      t->bpm = bpm;
+      t->first_beat = first * t->srate;
+      t->grid_rb = 1;
+    }
+    if (cue >= 0 && cue * t->srate < t->frames) t->auto_cue = cue * t->srate;
+    track_analyze(t, !t->grid_rb);
     dk->load_progress = 1;
     dk->pending = t;
     dk->load_state = TRACK_READY;
@@ -327,17 +355,19 @@ static int load_thread(void *arg) {
   return 0;
 }
 
-void deck_load_async(int d, const char *path) {
+void deck_load_async(int d, const char *path, const TrackMeta *meta) {
   Deck *dk = &E.deck[d];
   if (dk->load_state == TRACK_LOADING) return;
   LoadJob *job = malloc(sizeof *job);
   if (!job) return;
   job->d = d;
   snprintf(job->path, sizeof job->path, "%s", path);
+  job->has_meta = meta != NULL;
+  if (meta) job->meta = *meta;
   dk->load_progress = 0;
   dk->load_msg[0] = 0;
   const char *base = strrchr(path, '/');
-  snprintf(dk->load_msg, sizeof dk->load_msg, "%s", base ? base + 1 : path);
+  snprintf(dk->load_msg, sizeof dk->load_msg, "%s", meta && meta->title[0] ? meta->title : base ? base + 1 : path);
   dk->load_state = TRACK_LOADING;
   SDL_Thread *th = SDL_CreateThread(load_thread, "load", job);
   if (th) SDL_DetachThread(th);
@@ -356,8 +386,8 @@ void deck_poll_loaded(int d) {
   old = dk->track;
   dk->track = dk->pending;
   dk->pending = NULL;
-  dk->pos = 0;
-  dk->cue = 0;
+  dk->pos = dk->track->auto_cue >= 0 ? dk->track->auto_cue : 0;
+  dk->cue = dk->pos;
   dk->playing = 0;
   dk->preview = 0;
   dk->loop_on = 0;
@@ -365,8 +395,9 @@ void deck_poll_loaded(int d) {
   dk->sync_trim = 0;
   engine_unlock();
   dk->load_state = TRACK_EMPTY;
-  fprintf(stderr, "deck %c: %s  %.2f bpm  primer golpe %.3f s\n", 'A' + d, dk->track->title, dk->track->bpm,
-          dk->track->first_beat / dk->track->srate);
+  fprintf(stderr, "deck %c: %s  %.2f bpm  golpe 1 en %.3f s  rejilla %s  cue %.3f s\n", 'A' + d,
+          dk->track->title, dk->track->bpm, dk->track->first_beat / dk->track->srate,
+          dk->track->grid_rb ? "rekordbox" : "propia", dk->pos / dk->track->srate);
   track_free(old);
 }
 

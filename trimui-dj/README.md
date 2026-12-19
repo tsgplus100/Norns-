@@ -4,7 +4,8 @@ Reproductor de DJ de dos decks para la **Trimui Brick** con **Knulli**.
 
 ![TORNA](captura.png)
 
-- Carga archivos **WAV** y **MP3**.
+- Carga archivos **WAV** y **MP3** desde carpetas o desde tu biblioteca de **rekordbox**
+  (memoria USB exportada o colección en XML), con tus playlists, la rejilla de golpes y el memory cue.
 - Detecta el **BPM** y la rejilla de golpes, con forma de onda ampliada y vista general.
 - **SYNC**: iguala el tempo y la fase con el otro deck, y mantiene la fase alineada mientras los dos suenan.
 - **Ruteo por deck**: cada deck elige su salida y sus canales, así cada uno entra a un canal distinto de tu mixer.
@@ -22,6 +23,38 @@ Reproductor de DJ de dos decks para la **Trimui Brick** con **Knulli**.
 3. En EmulationStation: **Ports > Torna** (actualiza la lista de juegos si no aparece).
 
 La configuración se guarda en `torna/torna.cfg` y el registro de errores en `torna/torna.log`.
+
+## Biblioteca y rekordbox (START > BIBLIOTECA)
+
+Al abrir la biblioteca ves las **fuentes**:
+
+- **Carpetas**: navega la tarjeta y carga WAV/MP3 sueltos.
+- **rekordbox USB**: una memoria USB o SD exportada desde rekordbox. TORNA la detecta sola si tiene
+  `PIONEER/rekordbox/export.pdb` (busca en `/media/*`, `/userdata`, la carpeta de música y sus carpetas superiores).
+- **rekordbox XML**: un `.xml` exportado con *Archivo > Exportar colección en formato xml*, guardado en la
+  carpeta de música o en la raíz de una memoria.
+
+Dentro de rekordbox ves tus **carpetas y playlists** en el mismo orden, y **todas las pistas**
+(artista, título, BPM y tono). Al cargar una pista de rekordbox:
+
+- se usa **la rejilla de golpes de rekordbox** (incluido el golpe 1 del compás), así el SYNC y los loops
+  caen donde los dejaste. El deck muestra la etiqueta **RB**.
+- el deck se coloca en tu **primer memory cue** (como un CDJ).
+
+**Preparar la memoria en rekordbox:** conecta la memoria USB (o la tarjeta SD) al computador,
+arrastra tus playlists al dispositivo en rekordbox (modo Export) y espera a que termine. Luego:
+- **USB por OTG**: conéctala a la Brick con un adaptador USB-C; Knulli la monta en `/media/...`.
+- **Sin adaptador**: copia las carpetas `PIONEER` y `Contents` de la memoria a la misma carpeta de la
+  tarjeta de la Brick (por ejemplo `/userdata/music/rekordbox/`) y elige esa carpeta como carpeta de música.
+
+Notas:
+- rekordbox 6/7 sigue escribiendo `export.pdb` (Device Library). Si en las preferencias de rekordbox
+  solo tienes activado *Device Library Plus*, activa también la Device Library normal.
+- Con el XML, las rutas son las del computador: TORNA busca cada archivo **por su nombre** dentro de la
+  carpeta del XML y de la carpeta de música. Copia la música a la tarjeta con los mismos nombres.
+  Las pistas que no encuentra aparecen en rojo ("no está").
+- En MP3, distintos decodificadores pueden desplazar el audio unos milisegundos; si la rejilla queda
+  corrida, corrígela con SELECT + B sobre un golpe 1.
 
 ## Ruteo de salidas (START > SALIDAS)
 
@@ -71,7 +104,8 @@ Con **SELECT** mantenido:
 | B | poner un golpe de la rejilla en la posición actual |
 | A | vista de dos decks / un deck grande |
 
-En la biblioteca: A carga en el deck elegido, X en el A, Y en el B, izquierda sube de carpeta.
+En la biblioteca: A carga en el deck elegido (o entra a la carpeta/playlist), X en el A, Y en el B,
+B vuelve atrás, izquierda sube de carpeta, L2/R2 pasan de página.
 Un deck que está sonando no se puede cargar (para no cortar la mezcla).
 
 Si los botones no corresponden (cada firmware los numera distinto):
@@ -87,7 +121,8 @@ make package    # dist/torna-knulli.zip
 ```
 
 En el PC: flechas, A/B/X/Y, Q/W = L1/R1, 1/2 = L2/R2, Shift = SELECT, Enter = START.
-Opciones de prueba: `./torna --window --load-a pista.wav --load-b otra.mp3 --play --sync`.
+Opciones de prueba: `./torna --window --load-a pista.wav --load-b otra.mp3 --play --sync`; F12 guarda una captura.
+`tools/rbdump.c` muestra lo que TORNA lee de una biblioteca de rekordbox (`make build/rbdump`).
 
 ## Código de terceros
 

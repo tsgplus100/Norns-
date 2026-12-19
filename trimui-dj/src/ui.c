@@ -91,7 +91,7 @@ void ui_text(int x, int y, int scale, SDL_Color c, const char *s) {
 }
 
 // texto recortado a un ancho máximo (con "..")
-static void text_clip(int x, int y, int scale, SDL_Color c, const char *s, int maxw) {
+void ui_text_clip(int x, int y, int scale, SDL_Color c, const char *s, int maxw) {
   char buf[256];
   int maxc = maxw / (8 * scale);
   if (maxc < 3) return;
@@ -313,7 +313,7 @@ static void draw_deck_header(int d, int x, int y, int w, int focus, double now) 
   // título
   const char *title = t ? t->title : "(vacío: START para cargar)";
   if (dk->load_state == TRACK_LOADING) title = dk->load_msg;
-  text_clip(x + 44, y + 1, 2, t ? C_TEXT : C_DIM, title, w - 44 - 250);
+  ui_text_clip(x + 44, y + 1, 2, t ? C_TEXT : C_DIM, title, w - 44 - 250);
 
   // chips de estado
   int cx = x + 44, cyy = y + 22;
@@ -331,6 +331,7 @@ static void draw_deck_header(int d, int x, int y, int w, int focus, double now) 
     if (dk->playing) chip(cx, cyy, "PLAY", acc, C_BG), cx += chip_w("PLAY") + 6;
     else chip(cx, cyy, "PAUSA", C_PANEL2, blink ? C_TEXT : C_DIM), cx += chip_w("PAUSA") + 6;
     if (dk->sync) chip(cx, cyy, "SYNC", C_GREEN, C_BG), cx += chip_w("SYNC") + 6;
+    if (t->grid_rb) chip(cx, cyy, "RB", C_PANEL2, C_ACC_LT[d]), cx += chip_w("RB") + 6;
     if (dk->loop_on) {
       float lb = LOOP_BEATS[dk->loop_idx];
       if (lb < 1) snprintf(b, sizeof b, "LOOP 1/%d", (int)(1 / lb + 0.5f));

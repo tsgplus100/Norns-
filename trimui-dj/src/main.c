@@ -18,8 +18,6 @@
 // estado de la app
 // ---------------------------------------------------------------------------
 
-enum { BT_UP, BT_DOWN, BT_LEFT, BT_RIGHT, BT_A, BT_B, BT_X, BT_Y, BT_L1, BT_R1,
-       BT_L2, BT_R2, BT_SELECT, BT_START, BT_MENU, NBT };
 static const char *BT_NAME[NBT] = {"ARRIBA", "ABAJO", "IZQUIERDA", "DERECHA", "A", "B", "X", "Y",
                                    "L1", "R1", "L2", "R2", "SELECT", "START", "MENU"};
 static const char *BT_KEY[NBT] = {"up", "down", "left", "right", "a", "b", "x", "y",
@@ -38,13 +36,13 @@ static double now_s;
 static char base_dir[1024];
 static char cfg_path[1100];
 static char ctl_path[1100];
-static char music_dir[1024];
+char music_dir[1024];
 
 static char toast_msg[200];
 static double toast_until;
 
-static void toast(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void toast(const char *fmt, ...) {
+#define toast app_toast
+void app_toast(const char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
   vsnprintf(toast_msg, sizeof toast_msg, fmt, ap);
@@ -196,90 +194,10 @@ static void cfg_load(void) {
 enum { TAB_LIB, TAB_OUT, TAB_SET, NTABS };
 static const char *TAB_NAME[NTABS] = {"BIBLIOTECA", "SALIDAS", "AJUSTES"};
 static int menu_open = 0, menu_tab = TAB_LIB;
+
+void app_close_menu(void) { menu_open = 0; }
+void app_cfg_save(void) { cfg_save(); }
 static int out_sel = 0, set_sel = 0, quit_armed = 0;
-
-typedef struct { char name[256]; int dir; } Entry;
-static Entry *entries;
-static int n_entries, lib_sel, lib_top;
-static char lib_dir[1024];
-
-static int has_audio_ext(const char *n) {
-  size_t l = strlen(n);
-  return (l > 4 && (!strcasecmp(n + l - 4, ".wav") || !strcasecmp(n + l - 4, ".mp3")));
-}
-
-static int entry_cmp(const void *a, const void *b) {
-  const Entry *x = a, *y = b;
-  if (x->dir != y->dir) return y->dir - x->dir;
-  return strcasecmp(x->name, y->name);
-}
-
-static void lib_scan(const char *dir) {
-  free(entries);
-  entries = NULL;
-  n_entries = 0;
-  lib_sel = lib_top = 0;
-  snprintf(lib_dir, sizeof lib_dir, "%s", dir);
-  DIR *dp = opendir(dir);
-  if (!dp) return;
-  int cap = 0;
-  struct dirent *de;
-  while ((de = readdir(dp))) {
-    if (de->d_name[0] == '.') continue;
-    char full[1400];
-    snprintf(full, sizeof full, "%s/%s", dir, de->d_name);
-    struct stat st;
-    if (stat(full, &st) != 0) continue;
-    int isdir = S_ISDIR(st.st_mode);
-    if (!isdir && !has_audio_ext(de->d_name)) continue;
-    if (n_entries == cap) {
-      cap = cap ? cap * 2 : 64;
-      Entry *ne = realloc(entries, cap * sizeof(Entry));
-      if (!ne) break;
-      entries = ne;
-    }
-    snprintf(entries[n_entries].name, sizeof entries[n_entries].name, "%s", de->d_name);
-    entries[n_entries].dir = isdir;
-    n_entries++;
-  }
-  closedir(dp);
-  if (n_entries) qsort(entries, n_entries, sizeof(Entry), entry_cmp);
-}
-
-static void lib_parent(void) {
-  char d[1024];
-  snprintf(d, sizeof d, "%s", lib_dir);
-  char *s = strrchr(d, '/');
-  if (!s) return;
-  char prev[256];
-  snprintf(prev, sizeof prev, "%s", s + 1);
-  if (s == d) d[1] = 0;
-  else *s = 0;
-  lib_scan(d);
-  for (int i = 0; i < n_entries; i++)
-    if (!strcmp(entries[i].name, prev)) lib_sel = i;
-}
-
-static void load_into(int d) {
-  if (!n_entries) return;
-  Entry *e = &entries[lib_sel];
-  char full[1400];
-  snprintf(full, sizeof full, "%s%s%s", lib_dir, strcmp(lib_dir, "/") ? "/" : "", e->name);
-  if (e->dir) { lib_scan(full); return; }
-  if (E.deck[d].playing) {
-    toast("el deck %c está sonando: páusalo para cargar", 'A' + d);
-    return;
-  }
-  if (E.deck[d].load_state == TRACK_LOADING) {
-    toast("el deck %c todavía está cargando", 'A' + d);
-    return;
-  }
-  deck_load_async(d, full);
-  snprintf(music_dir, sizeof music_dir, "%s", lib_dir);
-  cfg_save();
-  toast("cargando en deck %c", 'A' + d);
-  menu_open = 0;
-}
 
 // lista de dispositivos de salida (índice 0 = predeterminado)
 static char dev_names[16][256];
@@ -586,7 +504,7 @@ static void press_main(int b) {
   case BT_START: case BT_MENU:
     menu_open = 1;
     scan_devices();
-    if (menu_tab == TAB_LIB && !n_entries) lib_scan(lib_dir[0] ? lib_dir : music_dir);
+    if (menu_tab == TAB_LIB) lib_open();
     break;
   }
 }
@@ -649,23 +567,14 @@ static void press_menu(int b) {
     cfg_save();
     return;
   }
-  if (b == BT_L1) { menu_tab = (menu_tab + NTABS - 1) % NTABS; if (menu_tab == TAB_OUT) scan_devices(); return; }
-  if (b == BT_R1) { menu_tab = (menu_tab + 1) % NTABS; if (menu_tab == TAB_OUT) scan_devices(); return; }
+  if (b == BT_L1 || b == BT_R1) {
+    menu_tab = (menu_tab + (b == BT_L1 ? NTABS - 1 : 1)) % NTABS;
+    if (menu_tab == TAB_OUT) scan_devices();
+    if (menu_tab == TAB_LIB) lib_open();
+    return;
+  }
   if (menu_tab == TAB_LIB) {
-    switch (b) {
-    case BT_UP: if (lib_sel > 0) lib_sel--; break;
-    case BT_DOWN: if (lib_sel < n_entries - 1) lib_sel++; break;
-    case BT_L2: lib_sel = lib_sel > 10 ? lib_sel - 10 : 0; break;
-    case BT_R2: lib_sel = lib_sel + 10 < n_entries ? lib_sel + 10 : (n_entries ? n_entries - 1 : 0); break;
-    case BT_LEFT: case BT_B: lib_parent(); break;
-    case BT_RIGHT:
-      if (n_entries && entries[lib_sel].dir) load_into(focus);
-      break;
-    case BT_A: load_into(focus); break;
-    case BT_X: load_into(0); break;
-    case BT_Y: load_into(1); break;
-    case BT_SELECT: lib_scan(music_dir); break;
-    }
+    lib_press(b, focus);
   } else if (menu_tab == TAB_OUT) {
     switch (b) {
     case BT_UP: out_sel = (out_sel + NOUT - 1) % NOUT; break;
@@ -691,8 +600,7 @@ static void menu_hold(void) {
   for (int b = BT_UP; b <= BT_DOWN; b++) {
     if (!held[b] || now_s < next_repeat[b]) continue;
     if (now_s - held_since[b] < 0.35) continue;
-    if (b == BT_UP && lib_sel > 0) lib_sel--;
-    if (b == BT_DOWN && lib_sel < n_entries - 1) lib_sel++;
+    lib_hold_scroll(b == BT_UP ? -1 : 1);
     next_repeat[b] = now_s + 0.045;
   }
 }
@@ -723,22 +631,7 @@ static void draw_menu(void) {
   char b[1400];
 
   if (menu_tab == TAB_LIB) {
-    snprintf(b, sizeof b, "%s", lib_dir);
-    ui_text(24, 66, 2, M_DIM, b);
-    const int rows = 26, y0 = 96, rh = 24;
-    if (lib_sel < lib_top) lib_top = lib_sel;
-    if (lib_sel >= lib_top + rows) lib_top = lib_sel - rows + 1;
-    if (!n_entries) ui_text(40, y0, 2, M_DIM, "(sin WAV/MP3 aquí. izquierda = carpeta superior)");
-    for (int i = lib_top; i < n_entries && i < lib_top + rows; i++) {
-      int y = y0 + (i - lib_top) * rh;
-      if (i == lib_sel) ui_fill(24, y - 3, SCREEN_W - 48, rh, M_SEL);
-      snprintf(b, sizeof b, "%s%.58s", entries[i].dir ? "/" : " ", entries[i].name);
-      ui_text(36, y + 1, 2, entries[i].dir ? M_ACC2 : (i == lib_sel ? M_TEXT : M_DIM), b);
-    }
-    ui_fill(0, SCREEN_H - 56, SCREEN_W, 56, M_PANEL);
-    snprintf(b, sizeof b, "A cargar en deck %c   X en A   Y en B   < atrás   L2/R2 página", 'A' + focus);
-    ui_text(24, SCREEN_H - 48, 2, M_TEXT, b);
-    ui_text(24, SCREEN_H - 24, 2, M_DIM, "SELECT carpeta de música   START cerrar");
+    lib_draw(focus);
   } else if (menu_tab == TAB_OUT) {
     const char *chn[5] = {"automático", "2", "4", "6", "8"};
     int y = 76, rh = 40;
@@ -854,6 +747,8 @@ static void on_button(int b, int down) {
 }
 
 static int axis_state[16];
+static char *pending_shot;
+static void save_shot(const char *path);
 
 static void handle_event(SDL_Event *ev) {
   switch (ev->type) {
@@ -861,6 +756,14 @@ static void handle_event(SDL_Event *ev) {
   case SDL_KEYDOWN: case SDL_KEYUP: {
     if (ev->key.repeat) break;
     int sc = ev->key.keysym.scancode;
+    if (sc == SDL_SCANCODE_F12 && ev->type == SDL_KEYDOWN) {
+      // captura de pantalla (para documentar en el PC)
+      static int nshot = 0;
+      char p[1200];
+      snprintf(p, sizeof p, "%scaptura_%02d.bmp", base_dir, nshot++);
+      pending_shot = strdup(p);
+      break;
+    }
     if (learning) {
       if (ev->type == SDL_KEYDOWN) learn_take((Bind){'K', sc, 0});
       break;
@@ -1016,7 +919,6 @@ int main(int argc, char **argv) {
   cfg_load();
   load_controls();
   pick_music_dir();
-  snprintf(lib_dir, sizeof lib_dir, "%s", music_dir);
 
   SDL_Window *win = SDL_CreateWindow("TORNA", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, SCREEN_W, SCREEN_H,
                                      windowed ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
@@ -1047,12 +949,12 @@ int main(int argc, char **argv) {
     }
   }
 
-  if (load_a) deck_load_async(0, load_a);
-  if (load_b) deck_load_async(1, load_b);
+  if (load_a) deck_load_async(0, load_a, NULL);
+  if (load_b) deck_load_async(1, load_b, NULL);
   if (open_menu >= 0) {
     menu_open = 1;
     menu_tab = open_menu % NTABS;
-    lib_scan(lib_dir);
+    lib_open();
   }
 
   Uint64 t0 = SDL_GetPerformanceCounter(), freq = SDL_GetPerformanceFrequency(), last = t0;
@@ -1092,6 +994,11 @@ int main(int argc, char **argv) {
     else ui_draw_main(focus, param_sel, held[BT_SELECT], single_view, now_s);
     draw_toast();
 
+    if (pending_shot) {
+      save_shot(pending_shot);
+      free(pending_shot);
+      pending_shot = NULL;
+    }
     frame++;
     if (shot && frames_limit && frame == frames_limit) {
       save_shot(shot);
