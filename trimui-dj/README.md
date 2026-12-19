@@ -2,6 +2,8 @@
 
 Reproductor de DJ de dos decks para la **Trimui Brick** con **Knulli**.
 
+![TORNA](captura.png)
+
 - Carga archivos **WAV** y **MP3**.
 - Detecta el **BPM** y la rejilla de golpes, con forma de onda ampliada y vista general.
 - **SYNC**: iguala el tempo y la fase con el otro deck, y mantiene la fase alineada mientras los dos suenan.
