@@ -18,10 +18,19 @@
 // estado de la app
 // ---------------------------------------------------------------------------
 
-static const char *BT_NAME[NBT] = {"ARRIBA", "ABAJO", "IZQUIERDA", "DERECHA", "A", "B", "X", "Y",
-                                   "L1", "R1", "L2", "R2", "SELECT", "START", "MENU"};
-static const char *BT_KEY[NBT] = {"up", "down", "left", "right", "a", "b", "x", "y",
-                                  "l1", "r1", "l2", "r2", "select", "start", "menu"};
+// botones + los ejes X de los dos joysticks (se aprenden al final)
+#define NLEARN (NBT + 2)
+#define AX_L NBT
+#define AX_R (NBT + 1)
+static const char *BT_NAME[NLEARN] = {"ARRIBA", "ABAJO", "IZQUIERDA", "DERECHA", "A", "B", "X", "Y",
+                                      "L1", "R1", "L2", "R2", "SELECT", "START", "MENU",
+                                      "pulsar JOYSTICK IZQUIERDO", "pulsar JOYSTICK DERECHO",
+                                      "botón amarillo IZQUIERDO", "botón amarillo DERECHO",
+                                      "JOYSTICK IZQUIERDO hacia la derecha",
+                                      "JOYSTICK DERECHO hacia la derecha"};
+static const char *BT_KEY[NLEARN] = {"up", "down", "left", "right", "a", "b", "x", "y",
+                                     "l1", "r1", "l2", "r2", "select", "start", "menu",
+                                     "l3", "r3", "f1", "f2", "lx", "rx"};
 
 static int held[NBT];
 static double held_since[NBT];
@@ -56,7 +65,7 @@ void app_toast(const char *fmt, ...) {
 
 // un control aprendido: tipo 'K' tecla, 'B' botón, 'H' hat, 'A' eje
 typedef struct { char type; int idx; int val; } Bind;
-static Bind learned[NBT];
+static Bind learned[NLEARN];
 static int have_learned = 0;
 
 static SDL_GameController *pad;
@@ -79,6 +88,10 @@ static int default_key(SDL_Scancode sc) {
   case SDL_SCANCODE_LSHIFT: case SDL_SCANCODE_RSHIFT: case SDL_SCANCODE_S: return BT_SELECT;
   case SDL_SCANCODE_RETURN: return BT_START;
   case SDL_SCANCODE_ESCAPE: return BT_MENU;
+  case SDL_SCANCODE_3: return BT_F1;
+  case SDL_SCANCODE_4: return BT_F2;
+  case SDL_SCANCODE_K: return BT_L3;
+  case SDL_SCANCODE_G: return BT_R3;
   default: return -1;
   }
 }
@@ -99,6 +112,12 @@ static int pad_button(int b) {
   case SDL_CONTROLLER_BUTTON_BACK: return BT_SELECT;
   case SDL_CONTROLLER_BUTTON_START: return BT_START;
   case SDL_CONTROLLER_BUTTON_GUIDE: return BT_MENU;
+  case SDL_CONTROLLER_BUTTON_LEFTSTICK: return BT_L3;
+  case SDL_CONTROLLER_BUTTON_RIGHTSTICK: return BT_R3;
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+  case SDL_CONTROLLER_BUTTON_PADDLE1: case SDL_CONTROLLER_BUTTON_MISC1: return BT_F1;
+  case SDL_CONTROLLER_BUTTON_PADDLE2: return BT_F2;
+#endif
   default: return -1;
   }
 }
@@ -113,7 +132,7 @@ static void load_controls(void) {
     char k[32], t;
     int idx, val;
     if (sscanf(line, "%31[^=]=%c:%d:%d", k, &t, &idx, &val) != 4) continue;
-    for (int b = 0; b < NBT; b++)
+    for (int b = 0; b < NLEARN; b++)
       if (strcmp(k, BT_KEY[b]) == 0) {
         learned[b] = (Bind){t, idx, val};
         have_learned = 1;
@@ -126,7 +145,7 @@ static void save_controls(void) {
   FILE *f = fopen(ctl_path, "w");
   if (!f) return;
   fprintf(f, "# controles de TORNA (borra este archivo para volver a los de fábrica)\n");
-  for (int b = 0; b < NBT; b++)
+  for (int b = 0; b < NLEARN; b++)
     if (learned[b].type) fprintf(f, "%s=%c:%d:%d\n", BT_KEY[b], learned[b].type, learned[b].idx, learned[b].val);
   fclose(f);
 }
@@ -349,7 +368,7 @@ static void set_change(int dir, int activate) {
 
 static int learning = 0, learn_step = 0;
 static double learn_t0;
-static Bind learn_new[NBT];
+static Bind learn_new[NLEARN];
 
 static void learn_start(void) {
   learning = 1;
@@ -365,7 +384,7 @@ static void learn_take(Bind b) {
     if (learn_new[i].type == b.type && learn_new[i].idx == b.idx && learn_new[i].val == b.val) return;
   learn_new[learn_step++] = b;
   learn_t0 = now_s;
-  if (learn_step >= NBT) {
+  if (learn_step >= NLEARN) {
     memcpy(learned, learn_new, sizeof learned);
     have_learned = 1;
     save_controls();
@@ -379,7 +398,13 @@ static void learn_tick(void) {
     // este botón no existe en el mando: se salta
     learn_new[learn_step++] = (Bind){0, 0, 0};
     learn_t0 = now_s;
-    if (learn_step >= NBT) learn_take((Bind){'-', -1, -1});
+    if (learn_step >= NLEARN) {
+      memcpy(learned, learn_new, sizeof learned);
+      have_learned = 1;
+      save_controls();
+      learning = 0;
+      toast("controles guardados");
+    }
   }
 }
 
@@ -429,27 +454,223 @@ static void adjust_param(int d, int dir, float accel) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// joysticks: el izquierdo es el deck A, el derecho el deck B
+// ---------------------------------------------------------------------------
+
+static float kb_stick[2];   // emulación con teclado en el PC (J/L y F/H)
+
+static float stick_x(int s) {
+  float v = 0;
+  const Bind *bx = &learned[s ? AX_R : AX_L];
+  if (have_learned && bx->type == 'X' && joy) v = SDL_JoystickGetAxis(joy, bx->idx) / 32767.0f;
+  else if (pad) v = SDL_GameControllerGetAxis(pad, s ? SDL_CONTROLLER_AXIS_RIGHTX : SDL_CONTROLLER_AXIS_LEFTX) / 32767.0f;
+  if (kb_stick[s] != 0) v = kb_stick[s];
+  // zona muerta y curva: poco recorrido = ajuste fino
+  float a = fabsf(v);
+  if (a < 0.18f) return 0;
+  a = (a - 0.18f) / 0.82f;
+  if (a > 1) a = 1;
+  return v < 0 ? -a * a : a * a;
+}
+
+// ---------------------------------------------------------------------------
+// modo GRID: tap tempo y ajuste fino de la rejilla
+// ---------------------------------------------------------------------------
+
+GridUi GRID = {-1, 0, 0};
+static double tap_pos[32];
+static int tap_idx[32], n_taps, tap_count;
+static double last_tap;
+static int grid_dirty;
+
+static void grid_enter(int d) {
+  GRID.deck = d;
+  GRID.taps = 0;
+  GRID.tap_bpm = 0;
+  n_taps = tap_count = 0;
+  grid_dirty = 0;
+  E.deck[0].click = E.deck[1].click = 0;
+  E.deck[d].click = 1;
+  E.deck[d].click_last = INT64_MIN / 2;
+}
+
+static void grid_exit(void) {
+  if (GRID.deck < 0) return;
+  Deck *dk = &E.deck[GRID.deck];
+  dk->click = 0;
+  if (grid_dirty && dk->track) {
+    grid_save(dk->track);
+    dk->track->grid_rb = 2;
+    toast("rejilla guardada para este tema");
+  }
+  GRID.deck = -1;
+}
+
+// cambia el BPM manteniendo en su sitio el golpe más cercano a lo que suena
+static void grid_set_bpm(Deck *dk, double bpm) {
+  Track *t = dk->track;
+  if (!t || bpm < 40 || bpm > 400) return;
+  double pos = deck_heard_pos(dk);
+  if (t->bpm > 0) {
+    double bl = deck_beat_len(dk);
+    double k = floor((pos - t->first_beat) / bl + 0.5);
+    double anchor = t->first_beat + k * bl;
+    long kk = (long)k;
+    t->bpm = (float)bpm;
+    double nbl = deck_beat_len(dk);
+    // mantener la numeración del compás: el golpe k sigue siendo el mismo dentro del compás
+    t->first_beat = anchor - (double)(((kk % 4) + 4) % 4) * nbl;
+    t->first_beat = fmod(t->first_beat, 4 * nbl);
+    if (t->first_beat < 0) t->first_beat += 4 * nbl;
+  } else {
+    t->bpm = (float)bpm;
+    t->first_beat = pos;
+  }
+  grid_dirty = 1;
+}
+
+static void grid_tap(void) {
+  Deck *dk = &E.deck[GRID.deck];
+  Track *t = dk->track;
+  if (!t) return;
+  if (!dk->playing) { toast("dale play (A) y toca Y con el bombo"); return; }
+  if (now_s - last_tap > 2.0) { n_taps = 0; tap_count = 0; }
+  last_tap = now_s;
+  if (n_taps == 32) {
+    memmove(tap_pos, tap_pos + 1, 31 * sizeof *tap_pos);
+    memmove(tap_idx, tap_idx + 1, 31 * sizeof *tap_idx);
+    n_taps--;
+  }
+  tap_pos[n_taps] = deck_heard_pos(dk);
+  if (getenv("TORNA_DEBUG")) fprintf(stderr, "tap %.4f %.1f\n", now_s, tap_pos[n_taps]);
+  tap_idx[n_taps] = tap_count++;
+  n_taps++;
+  GRID.taps = tap_count;
+  if (n_taps < 2) return;
+  // recta por mínimos cuadrados: posición = inicio + golpe * largo
+  double mi = 0, mp = 0;
+  for (int i = 0; i < n_taps; i++) { mi += tap_idx[i]; mp += tap_pos[i]; }
+  mi /= n_taps;
+  mp /= n_taps;
+  double sip = 0, sii = 0;
+  for (int i = 0; i < n_taps; i++) {
+    sip += (tap_idx[i] - mi) * (tap_pos[i] - mp);
+    sii += (tap_idx[i] - mi) * (tap_idx[i] - mi);
+  }
+  if (sii <= 0 || sip <= 0) return;
+  double bl = sip / sii;
+  double bpm = 60.0 * t->srate / bl;
+  GRID.tap_bpm = (float)bpm;
+  if (tap_count < 4) return;
+  // casi entero: casi siempre el tempo real es entero
+  double r = floor(bpm + 0.5);
+  if (fabs(bpm - r) < (tap_count >= 12 ? 0.3 : 0.15)) bpm = r;
+  bl = 60.0 * t->srate / bpm;
+  // el primer tap es el golpe 1 del compás
+  double start = 0;
+  for (int i = 0; i < n_taps; i++) start += tap_pos[i] - tap_idx[i] * bl;
+  start /= n_taps;
+  start = fmod(start, 4 * bl);
+  if (start < 0) start += 4 * bl;
+  t->bpm = (float)bpm;
+  t->first_beat = start;
+  grid_dirty = 1;
+}
+
+static void grid_shift_ms(Deck *dk, double ms) {
+  Track *t = dk->track;
+  if (!t || t->bpm <= 0) return;
+  double bl = deck_beat_len(dk);
+  t->first_beat += ms / 1000.0 * t->srate;
+  t->first_beat = fmod(t->first_beat, 4 * bl);
+  if (t->first_beat < 0) t->first_beat += 4 * bl;
+  grid_dirty = 1;
+}
+
+static void toggle_play(int d) {
+  Deck *dk = &E.deck[d];
+  if (!dk->track) { toast("deck %c vacío: START para cargar", 'A' + d); return; }
+  if (dk->preview) { dk->preview = 0; return; }
+  if (!dk->playing && dk->sync) deck_sync_to(d);
+  if (!dk->playing && dk->pos >= dk->track->frames) dk->pos = dk->cue;
+  dk->playing = !dk->playing;
+}
+
+static void press_grid(int b) {
+  int d = GRID.deck;
+  Deck *dk = &E.deck[d];
+  Track *t = dk->track;
+  switch (b) {
+  case BT_A: toggle_play(d); break;
+  case BT_Y: grid_tap(); break;
+  case BT_B:
+    if (!t) break;
+    if (t->bpm <= 0) t->bpm = 120;
+    t->first_beat = deck_heard_pos(dk);
+    grid_dirty = 1;
+    toast("golpe 1 aquí");
+    break;
+  case BT_X: dk->click = !dk->click; break;
+  case BT_L1: if (t && t->bpm > 0) { grid_set_bpm(dk, t->bpm / 2); } break;
+  case BT_R1: if (t && t->bpm > 0) { grid_set_bpm(dk, t->bpm * 2); } break;
+  case BT_LEFT: grid_shift_ms(dk, -1); break;
+  case BT_RIGHT: grid_shift_ms(dk, 1); break;
+  case BT_UP: if (t) grid_set_bpm(dk, (t->bpm > 0 ? t->bpm : 120) + 0.01); break;
+  case BT_DOWN: if (t) grid_set_bpm(dk, (t->bpm > 0 ? t->bpm : 120) - 0.01); break;
+  case BT_F1: case BT_F2: {
+    int nd = b == BT_F1 ? 0 : 1;
+    if (nd != d) { grid_exit(); focus = nd; grid_enter(nd); }
+    break;
+  }
+  case BT_START: case BT_MENU: grid_exit(); break;
+  }
+  if (b == BT_R1 && held[BT_SELECT]) grid_exit();
+}
+
+static void hold_grid(void) {
+  Deck *dk = &E.deck[GRID.deck];
+  for (int b = BT_UP; b <= BT_RIGHT; b++) {
+    if (!held[b] || now_s < next_repeat[b]) continue;
+    double t = now_s - held_since[b];
+    double fast = t > 1.2 ? 10 : 1;
+    if (b == BT_LEFT || b == BT_RIGHT) grid_shift_ms(dk, (b == BT_RIGHT ? 1 : -1) * fast);
+    else if (dk->track) grid_set_bpm(dk, dk->track->bpm + (b == BT_UP ? 0.01 : -0.01) * fast);
+    next_repeat[b] = now_s + 0.05;
+  }
+}
+
 static void press_main(int b) {
   int shift = held[BT_SELECT];
   Deck *dk = &E.deck[focus];
+  if (GRID.deck >= 0) {
+    press_grid(b);
+    return;
+  }
   switch (b) {
+  case BT_F1: focus = 0; break;
+  case BT_F2: focus = 1; break;
   case BT_L1: if (!shift) focus = 0; break;
-  case BT_R1: if (!shift) focus = 1; break;
+  case BT_R1:
+    if (shift) {
+      if (dk->track) grid_enter(focus);
+      else toast("carga un tema en el deck %c primero", 'A' + focus);
+    } else {
+      focus = 1;
+    }
+    break;
   case BT_A:
     if (shift) { single_view = !single_view; cfg_save(); break; }
-    if (!dk->track) { toast("deck %c vacío: START para cargar", 'A' + focus); break; }
-    if (dk->preview) { dk->preview = 0; break; }
-    if (!dk->playing && dk->sync) deck_sync_to(focus);
-    if (!dk->playing && dk->pos >= dk->track->frames) dk->pos = dk->cue;
-    dk->playing = !dk->playing;
+    toggle_play(focus);
     break;
   case BT_B:
     if (!dk->track) break;
     if (shift) {
-      if (dk->track->bpm > 0) {
-        dk->track->first_beat = fmod(dk->pos, deck_beat_len(dk));
-        toast("rejilla: golpe en la posición actual");
-      }
+      if (dk->track->bpm <= 0) dk->track->bpm = 120;
+      dk->track->first_beat = deck_heard_pos(dk);
+      dk->track->grid_rb = 2;
+      grid_save(dk->track);
+      toast("rejilla: golpe 1 aquí");
       break;
     }
     if (dk->playing && !dk->preview) {
@@ -464,7 +685,10 @@ static void press_main(int b) {
   case BT_X:
     if (!dk->track) break;
     if (shift) {
-      if (dk->track->bpm > 0 && dk->track->bpm / 2 >= 40) dk->track->bpm /= 2;
+      if (dk->track->bpm > 0 && dk->track->bpm / 2 >= 40) {
+        dk->track->bpm /= 2;
+        grid_save(dk->track);
+      }
       break;
     }
     if (!E.deck[1 - focus].track || dk->track->bpm <= 0 || E.deck[1 - focus].track->bpm <= 0) {
@@ -474,6 +698,7 @@ static void press_main(int b) {
     dk->sync = !dk->sync;
     if (dk->sync) {
       E.deck[1 - focus].sync = 0;  // el otro deck pasa a ser el maestro
+      dk->sync_offset = 0;
       deck_sync_to(focus);
     }
     break;
@@ -481,9 +706,8 @@ static void press_main(int b) {
     if (!dk->track) break;
     if (shift) {
       if (dk->track->bpm > 0 && dk->track->bpm * 2 <= 400) {
-        double bl = deck_beat_len(dk);
         dk->track->bpm *= 2;
-        (void)bl;
+        grid_save(dk->track);
       }
       break;
     }
@@ -525,25 +749,54 @@ static void release_main(int b) {
 // acciones continuas mientras se mantiene un botón
 static void hold_main(double dt) {
   int shift = held[BT_SELECT];
-  Deck *dk = &E.deck[focus];
   // crossfader con SELECT + izquierda/derecha
-  if (shift && (held[BT_LEFT] || held[BT_RIGHT])) {
+  if (shift && GRID.deck < 0 && (held[BT_LEFT] || held[BT_RIGHT])) {
     float dir = held[BT_RIGHT] ? 1.0f : -1.0f;
     E.xfader = clampf(E.xfader + dir * (float)dt * 2.2f, -1, 1);
     if (fabsf(E.xfader) < 0.03f && fabsf(E.xfader - dir * (float)dt * 2.2f) > 0.03f) E.xfader = 0;
   }
-  // nudge / scrub con L2 / R2
-  if (!shift && (held[BT_L2] || held[BT_R2]) && dk->track) {
-    int dir = held[BT_R2] ? 1 : -1;
-    double t = now_s - held_since[dir > 0 ? BT_R2 : BT_L2];
-    if (dk->playing) {
-      dk->bend = (float)(dir * (1.5 + 4.0 * fmin(1.0, t / 1.5)));
-    } else {
-      double speed = 0.25 + 6.0 * fmin(1.0, t / 2.0) * fmin(1.0, t / 2.0);  // segundos de audio por segundo
-      dk->pos += dir * speed * dt * dk->track->srate;
-      if (dk->pos < 0) dk->pos = 0;
-      if (dk->pos > dk->track->frames - 1) dk->pos = (double)dk->track->frames - 1;
+  // empujón / búsqueda: L2/R2 en el deck elegido, y un joystick por deck
+  static int searching[2];
+  for (int d = 0; d < 2; d++) {
+    Deck *k = &E.deck[d];
+    float bend = 0;
+    int search = 0;
+    if (k->track) {
+      double sr = k->track->srate, mv = 0;  // segundos de audio a mover en este cuadro
+      if (d == focus && !shift && (held[BT_L2] || held[BT_R2])) {
+        int dir = held[BT_R2] ? 1 : -1;
+        double t = now_s - held_since[dir > 0 ? BT_R2 : BT_L2];
+        if (k->playing) bend += (float)(dir * (1.5 + 4.0 * fmin(1.0, t / 1.5)));
+        else mv += dir * (0.25 + 6.0 * fmin(1.0, t / 2.0) * fmin(1.0, t / 2.0)) * dt;
+      }
+      float x = stick_x(d);
+      if (x != 0) {
+        if (held[d ? BT_R3 : BT_L3]) {
+          // joystick apretado: búsqueda rápida (hasta 30 s de audio por segundo)
+          mv += x * 30.0 * dt;
+          search = 1;
+        } else if (k->playing) {
+          // joystick solo: empujón o freno, como tocar el plato (hasta ±12 %)
+          bend += x * 12.0f;
+        } else {
+          // en pausa: mover despacio para buscar el golpe exacto
+          mv += x * 0.6 * dt;
+        }
+      }
+      if (mv != 0) {
+        k->pos += mv * sr;
+        if (k->pos < 0) k->pos = 0;
+        if (k->pos > k->track->frames - 1) k->pos = (double)k->track->frames - 1;
+      }
     }
+    k->bend = bend;
+    // al soltar la búsqueda con SYNC, volver a la fase
+    if (searching[d] && !search && k->sync && k->playing) deck_sync_to(d);
+    searching[d] = search;
+  }
+  if (GRID.deck >= 0) {
+    hold_grid();
+    return;
   }
   // repetición de arriba/abajo con aceleración
   for (int b = BT_UP; b <= BT_DOWN; b++) {
@@ -701,9 +954,10 @@ static void draw_learn(void) {
   ui_fill(0, 0, SCREEN_W, SCREEN_H, M_BG);
   ui_text(40, 60, 3, M_ACC, "APRENDER BOTONES");
   char b[128];
-  snprintf(b, sizeof b, "pulsa:  %s", learn_step < NBT ? BT_NAME[learn_step] : "");
-  ui_text(40, 200, 4, M_TEXT, b);
-  snprintf(b, sizeof b, "(%d de %d)  si no tienes ese botón, espera %d s", learn_step + 1, NBT,
+  snprintf(b, sizeof b, "%s", learn_step >= NBT ? "mueve:" : "pulsa:");
+  ui_text(40, 150, 3, M_DIM, b);
+  ui_text(40, 200, 3, M_TEXT, learn_step < NLEARN ? BT_NAME[learn_step] : "");
+  snprintf(b, sizeof b, "(%d de %d)  si no tienes ese control, espera %d s", learn_step + 1, NLEARN,
            (int)(6 - (now_s - learn_t0)) + 1);
   ui_text(40, 270, 2, M_DIM, b);
 }
@@ -765,8 +1019,15 @@ static void handle_event(SDL_Event *ev) {
       break;
     }
     if (learning) {
-      if (ev->type == SDL_KEYDOWN) learn_take((Bind){'K', sc, 0});
+      if (ev->type == SDL_KEYDOWN && learn_step < NBT) learn_take((Bind){'K', sc, 0});
       break;
+    }
+    {
+      int dn = ev->type == SDL_KEYDOWN;
+      if (sc == SDL_SCANCODE_J) { kb_stick[0] = dn ? -0.6f : 0; break; }
+      if (sc == SDL_SCANCODE_L) { kb_stick[0] = dn ? 0.6f : 0; break; }
+      if (sc == SDL_SCANCODE_F) { kb_stick[1] = dn ? -0.6f : 0; break; }
+      if (sc == SDL_SCANCODE_H) { kb_stick[1] = dn ? 0.6f : 0; break; }
     }
     int b = have_learned ? find_learned('K', sc, 0) : -1;
     if (b < 0) b = default_key(sc);
@@ -775,7 +1036,7 @@ static void handle_event(SDL_Event *ev) {
   }
   case SDL_JOYBUTTONDOWN: case SDL_JOYBUTTONUP:
     if (learning) {
-      if (ev->type == SDL_JOYBUTTONDOWN) learn_take((Bind){'B', ev->jbutton.button, 0});
+      if (ev->type == SDL_JOYBUTTONDOWN && learn_step < NBT) learn_take((Bind){'B', ev->jbutton.button, 0});
       break;
     }
     if (have_learned) on_button(find_learned('B', ev->jbutton.button, 0), ev->type == SDL_JOYBUTTONDOWN);
@@ -783,7 +1044,7 @@ static void handle_event(SDL_Event *ev) {
   case SDL_JOYHATMOTION: {
     int v = ev->jhat.value;
     if (learning) {
-      if (v) learn_take((Bind){'H', ev->jhat.hat, v});
+      if (v && learn_step < NBT) learn_take((Bind){'H', ev->jhat.hat, v});
       break;
     }
     if (!have_learned && pad) break;
@@ -801,9 +1062,17 @@ static void handle_event(SDL_Event *ev) {
     int prev = axis_state[a];
     axis_state[a] = st;
     if (learning) {
-      if (st && st != prev) learn_take((Bind){'A', a, st});
+      if (learn_step >= NBT) {
+        if (abs(v) > 20000) learn_take((Bind){'X', a, 0});  // eje analógico
+      } else if (st && st != prev) {
+        learn_take((Bind){'A', a, st});
+      }
       break;
     }
+    // un eje aprendido como joystick no se usa como botón
+    if (have_learned && ((learned[AX_L].type == 'X' && learned[AX_L].idx == a) ||
+                         (learned[AX_R].type == 'X' && learned[AX_R].idx == a)))
+      break;
     if (!have_learned) break;
     if (prev && prev != st) on_button(find_learned('A', a, prev), 0);
     if (st && st != prev) on_button(find_learned('A', a, st), 1);
@@ -901,6 +1170,11 @@ int main(int argc, char **argv) {
   snprintf(cfg_path, sizeof cfg_path, "%storna.cfg", base_dir);
   snprintf(ctl_path, sizeof ctl_path, "%scontroles.cfg", base_dir);
   {
+    char gp[1100];
+    snprintf(gp, sizeof gp, "%srejillas.txt", base_dir);
+    grids_init(gp);
+  }
+  {
     char db[1100];
     snprintf(db, sizeof db, "%sgamecontrollerdb.txt", base_dir);
     SDL_GameControllerAddMappingsFromFile(db);
@@ -983,6 +1257,7 @@ int main(int argc, char **argv) {
     }
 
     engine_lock();
+    if (learning || menu_open) E.deck[0].bend = E.deck[1].bend = 0;
     if (learning) learn_tick();
     else if (menu_open) menu_hold();
     else hold_main(dt);

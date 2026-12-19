@@ -306,6 +306,59 @@ void track_analyze(Track *t, int detect_bpm) {
 }
 
 // ---------------------------------------------------------------------------
+// rejillas corregidas a mano: "bpm golpe1_segundos ruta" por línea
+// ---------------------------------------------------------------------------
+
+static char grids_path[1100];
+
+void grids_init(const char *path) { snprintf(grids_path, sizeof grids_path, "%s", path); }
+
+static int grid_lookup(const char *track_path, float *bpm, double *first_s) {
+  FILE *f = grids_path[0] ? fopen(grids_path, "r") : NULL;
+  if (!f) return 0;
+  char line[1400];
+  int found = 0;
+  while (fgets(line, sizeof line, f)) {
+    line[strcspn(line, "\r\n")] = 0;
+    float b;
+    double fs;
+    int n = 0;
+    if (sscanf(line, "%f %lf %n", &b, &fs, &n) == 2 && n > 0 && !strcmp(line + n, track_path)) {
+      *bpm = b;
+      *first_s = fs;
+      found = 1;
+    }
+  }
+  fclose(f);
+  return found;
+}
+
+void grid_save(const Track *t) {
+  if (!grids_path[0] || !t || t->bpm <= 0) return;
+  char tmp[1200];
+  snprintf(tmp, sizeof tmp, "%s.tmp", grids_path);
+  FILE *in = fopen(grids_path, "r"), *out = fopen(tmp, "w");
+  if (!out) { if (in) fclose(in); return; }
+  char line[1400];
+  if (in) {
+    while (fgets(line, sizeof line, in)) {
+      char l2[1400];
+      snprintf(l2, sizeof l2, "%s", line);
+      l2[strcspn(l2, "\r\n")] = 0;
+      float b;
+      double fs;
+      int n = 0;
+      if (sscanf(l2, "%f %lf %n", &b, &fs, &n) == 2 && n > 0 && !strcmp(l2 + n, t->path)) continue;
+      fputs(line, out);
+    }
+    fclose(in);
+  }
+  fprintf(out, "%.4f %.5f %s\n", t->bpm, t->first_beat / t->srate, t->path);
+  fclose(out);
+  rename(tmp, grids_path);
+}
+
+// ---------------------------------------------------------------------------
 // carga en segundo plano
 // ---------------------------------------------------------------------------
 
@@ -337,10 +390,15 @@ static int load_thread(void *arg) {
       }
       if (cue < 0) cue = m->cue;
     }
+    // una rejilla corregida a mano en TORNA manda sobre todo lo demás
+    float gb = 0;
+    double gf = -1;
+    int manual = grid_lookup(t->path, &gb, &gf);
+    if (manual) { bpm = gb; first = gf; }
     if (bpm > 0 && first >= 0) {
       t->bpm = bpm;
       t->first_beat = first * t->srate;
-      t->grid_rb = 1;
+      t->grid_rb = manual ? 2 : 1;
     }
     if (cue >= 0 && cue * t->srate < t->frames) t->auto_cue = cue * t->srate;
     track_analyze(t, !t->grid_rb);
@@ -393,11 +451,13 @@ void deck_poll_loaded(int d) {
   dk->loop_on = 0;
   dk->bend = 0;
   dk->sync_trim = 0;
+  dk->sync_offset = 0;
+  dk->click_last = INT64_MIN / 2;
   engine_unlock();
   dk->load_state = TRACK_EMPTY;
   fprintf(stderr, "deck %c: %s  %.2f bpm  golpe 1 en %.3f s  rejilla %s  cue %.3f s\n", 'A' + d,
           dk->track->title, dk->track->bpm, dk->track->first_beat / dk->track->srate,
-          dk->track->grid_rb ? "rekordbox" : "propia", dk->pos / dk->track->srate);
+          dk->track->grid_rb == 2 ? "corregida" : dk->track->grid_rb ? "rekordbox" : "propia", dk->pos / dk->track->srate);
   track_free(old);
 }
 
@@ -447,10 +507,27 @@ void deck_sync_to(int d) {
   while (ratio > 1.45) ratio /= 2;
   while (ratio < 0.72) ratio *= 2;
   me->pitch = (float)((ratio - 1) * 100);
-  double diff = wrap_half(deck_phase(o) - deck_phase(me));
+  // llevar la fase a la del otro deck más el desfase guardado
+  double diff = wrap_half(deck_phase(o) + me->sync_offset - deck_phase(me));
   me->pos += diff * deck_beat_len(me);
   if (me->pos < 0) me->pos += deck_beat_len(me);
   me->sync_trim = 0;
+}
+
+double deck_heard_pos(const Deck *dk) {
+  // lo que suena por el parlante salió del motor hace ~1.5 buffers
+  const Output *op = &E.out[deck_out((int)(dk - E.deck))];
+  int sr = op->srate > 0 ? op->srate : 48000;
+  double lat_s = 1.5 * E.buffer / sr + 0.010;
+  double p = dk->pos;
+  if (dk->playing && dk->track) {
+    // la posición avanza de a bloques: interpolar con el reloj desde el último bloque
+    double el = (double)(SDL_GetPerformanceCounter() - dk->cb_time) / SDL_GetPerformanceFrequency();
+    double blk = (double)E.buffer / sr;
+    if (dk->cb_time && el >= 0 && el < 3 * blk && !dk->loop_on) p = dk->cb_pos + el * deck_rate(dk) * dk->track->srate;
+    p -= lat_s * deck_rate(dk) * dk->track->srate;
+  }
+  return p < 0 ? 0 : p;
 }
 
 double deck_phase_diff(void) {
@@ -469,11 +546,17 @@ void deck_update_sync(int d) {
   while (ratio < 0.72) ratio *= 2;
   me->pitch = (float)((ratio - 1) * 100);
   if (me->playing && o->playing && !me->loop_on && !o->loop_on) {
-    double diff = wrap_half(deck_phase(o) - deck_phase(me));
-    float trim = (float)(diff * 6.0) + o->bend;
-    if (trim > 3) trim = 3;
-    if (trim < -3) trim = -3;
-    me->sync_trim = trim;
+    double cur = wrap_half(deck_phase(me) - deck_phase(o));
+    if (me->bend != 0 || o->bend != 0) {
+      // alguien está empujando o frenando un deck: el nuevo desfase queda como referencia
+      me->sync_offset = (float)cur;
+      me->sync_trim = 0;
+    } else {
+      float trim = (float)(wrap_half(me->sync_offset - cur) * 6.0);
+      if (trim > 3) trim = 3;
+      if (trim < -3) trim = -3;
+      me->sync_trim = trim;
+    }
   } else {
     me->sync_trim = 0;
   }
@@ -614,11 +697,14 @@ static void render_deck(int d, float *out, int n, int fs) {
     return;
   }
   deck_coefs(dk, (float)fs);
+  dk->cb_pos = dk->pos;
+  dk->cb_time = SDL_GetPerformanceCounter();
   double rate = deck_rate(dk) * t->srate / fs;
   int filt = fabsf(dk->filter) >= 0.02f;
   const int16_t *p = t->pcm;
   int64_t last = t->frames - 1;
   float g = dk->g_smooth;
+  double bl = deck_beat_len(dk);
   for (int i = 0; i < n; i++) {
     if (dk->loop_on && dk->pos >= dk->loop_out) dk->pos -= dk->loop_out - dk->loop_in;
     if (dk->pos >= t->frames) {
@@ -642,6 +728,23 @@ static void render_deck(int d, float *out, int n, int fs) {
     g += (gtarget - g) * 0.002f;
     l *= g;
     r *= g;
+    if (dk->click && t->bpm > 0) {
+      int64_t bi = (int64_t)floor((dk->pos - t->first_beat) / bl);
+      if (bi != dk->click_last) {
+        if (bi == dk->click_last + 1) {
+          dk->click_n = 1;
+          dk->click_hi = ((bi % 4) + 4) % 4 == 0;
+        }
+        dk->click_last = bi;
+      }
+      if (dk->click_n > 0) {
+        float tt = (float)dk->click_n / fs;
+        float c = 0.45f * sinf(2 * (float)M_PI * (dk->click_hi ? 2400.0f : 1500.0f) * tt) * expf(-tt * 260);
+        l += c;
+        r += c;
+        if (++dk->click_n > fs / 30) dk->click_n = 0;
+      }
+    }
     out[i * 2] = l;
     out[i * 2 + 1] = r;
     float a = fabsf(l) > fabsf(r) ? fabsf(l) : fabsf(r);

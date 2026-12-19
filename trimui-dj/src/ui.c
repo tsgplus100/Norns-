@@ -222,7 +222,8 @@ static void draw_zoom(int d, int x0, int y0, int w, int h, double seconds) {
       if (x >= x0 + w) break;
       long ki = (long)k;
       int bar = ((ki % 4) + 4) % 4 == 0;
-      SDL_Color c = bar ? alpha(C_TEXT, 90) : alpha(C_TEXT, 30);
+      int g = GRID.deck == d;
+      SDL_Color c = bar ? (g ? alpha(C_RED, 230) : alpha(C_TEXT, 90)) : alpha(C_TEXT, g ? 120 : 30);
       ui_line(x, y0, x, y0 + h - 1, c);
       if (bar) ui_fill(x - 2, y0, 5, 4, alpha(C_TEXT, 140));
     }
@@ -331,7 +332,8 @@ static void draw_deck_header(int d, int x, int y, int w, int focus, double now) 
     if (dk->playing) chip(cx, cyy, "PLAY", acc, C_BG), cx += chip_w("PLAY") + 6;
     else chip(cx, cyy, "PAUSA", C_PANEL2, blink ? C_TEXT : C_DIM), cx += chip_w("PAUSA") + 6;
     if (dk->sync) chip(cx, cyy, "SYNC", C_GREEN, C_BG), cx += chip_w("SYNC") + 6;
-    if (t->grid_rb) chip(cx, cyy, "RB", C_PANEL2, C_ACC_LT[d]), cx += chip_w("RB") + 6;
+    if (t->grid_rb == 1) chip(cx, cyy, "RB", C_PANEL2, C_ACC_LT[d]), cx += chip_w("RB") + 6;
+    if (t->grid_rb == 2) chip(cx, cyy, "GRID", C_PANEL2, C_ACC_LT[d]), cx += chip_w("GRID") + 6;
     if (dk->loop_on) {
       float lb = LOOP_BEATS[dk->loop_idx];
       if (lb < 1) snprintf(b, sizeof b, "LOOP 1/%d", (int)(1 / lb + 0.5f));
@@ -529,6 +531,30 @@ static void draw_mixer_row(int y) {
   draw_vu(SCREEN_W - 46, y, 50, E.deck[1].vu, C_ACC[1]);
 }
 
+// panel del modo GRID (reemplaza a las perillas mientras se ajusta)
+static void draw_grid_panel(int x, int y, int w) {
+  int d = GRID.deck;
+  Deck *dk = &E.deck[d];
+  Track *t = dk->track;
+  char b[160];
+  ui_fill(x, y, w, 118, C_PANEL);
+  ui_fill(x, y, 4, 118, C_ACC[d]);
+  snprintf(b, sizeof b, "GRID DECK %c", 'A' + d);
+  ui_text(x + 16, y + 10, 3, C_ACC[d], b);
+  if (t && t->bpm > 0) snprintf(b, sizeof b, "%.2f BPM", t->bpm);
+  else snprintf(b, sizeof b, "--- BPM");
+  ui_text(x + 300, y + 10, 3, C_TEXT, b);
+  if (GRID.taps) {
+    snprintf(b, sizeof b, "taps %d  %.2f", GRID.taps, GRID.tap_bpm);
+    ui_text(x + 600, y + 14, 2, GRID.taps >= 4 ? C_GREEN : C_ACC_LT[d], b);
+  }
+  // compás actual, para tapear desde el 1
+  draw_beats(d, x + w - 100, y + 16);
+  ui_text(x + 16, y + 50, 2, C_TEXT, "Y tap (empieza en el 1)   B golpe 1 aquí   X metrónomo");
+  snprintf(b, sizeof b, "<> mover rejilla 1 ms   ^v BPM 0.01   A play   metrónomo %s", dk->click ? "ON" : "OFF");
+  ui_text(x + 16, y + 76, 2, C_DIM, b);
+}
+
 // ---------------------------------------------------------------------------
 // pantalla principal
 // ---------------------------------------------------------------------------
@@ -544,29 +570,33 @@ void ui_draw_main(int focus, const int param_sel[2], int shift, int single, doub
       int y = 42 + d * 248;
       if (focus == d) ui_fill(0, y - 4, 4, 244, C_ACC[d]);
       draw_deck_header(d, X, y, W, focus == d, now);
-      draw_zoom(d, X, y + 52, W, 130, 7.0);
+      draw_zoom(d, X, y + 52, W, 130, GRID.deck == d ? 3.0 : 7.0);
       draw_overview(d, X, y + 190, W, 30);
       draw_beats(d, X, y + 226);
     }
-    draw_params(0, X, 538, W / 2 - 6, param_sel[0], focus == 0);
-    draw_params(1, X + W / 2 + 6, 538, W / 2 - 6, param_sel[1], focus == 1);
+    if (GRID.deck >= 0) draw_grid_panel(X, 538, W);
+    else draw_params(0, X, 538, W / 2 - 6, param_sel[0], focus == 0);
+    if (GRID.deck < 0) draw_params(1, X + W / 2 + 6, 538, W / 2 - 6, param_sel[1], focus == 1);
     draw_mixer_row(664);
   } else {
     int d = focus, o = 1 - focus;
     draw_deck_header(d, X, 42, W, 1, now);
-    draw_zoom(d, X, 94, W, 290, 6.0);
+    draw_zoom(d, X, 94, W, 290, GRID.deck == d ? 3.0 : 6.0);
     draw_overview(d, X, 392, W, 40);
     draw_beats(d, X, 438);
     // el otro deck en miniatura
     draw_deck_header(o, X, 458, W, 0, now);
     draw_overview(o, X, 500, W, 28);
-    draw_params(d, X, 538, W, param_sel[d], 1);
+    if (GRID.deck >= 0) draw_grid_panel(X, 538, W);
+    else draw_params(d, X, 538, W, param_sel[d], 1);
     draw_mixer_row(664);
   }
 
   // línea de ayuda
   ui_fill(0, SCREEN_H - 28, SCREEN_W, 28, C_PANEL);
-  const char *help = shift
+  const char *help = GRID.deck >= 0
+    ? "GRID: START salir  L1 bpm/2  R1 bpm*2  joysticks: empujón"
+    : shift
     ? "SEL+ <>xfade ^vvol L2/R2salto X:bpm/2 Y:bpm*2 B:rejilla A:vista"
     : "A play B cue X sync Y loop L1/R1 deck <>^v perilla L2/R2 nudge";
   ui_text(12, SCREEN_H - 22, 2, shift ? C_ACC[focus] : C_DIM, help);

@@ -61,7 +61,13 @@ typedef struct Deck {
   float pitch;         // porcentaje
   float bend;          // empujón temporal (porcentaje), L2/R2
   float sync_trim;     // corrección fina de fase cuando SYNC está activo
+  float sync_offset;   // desfase de fase que mantiene el SYNC (en golpes), se ajusta con el empujón
   int sync;
+  int click;           // metrónomo sobre la rejilla (modo GRID)
+  int64_t click_last;  // último golpe en el que sonó
+  int click_n, click_hi;
+  double cb_pos;       // posición al empezar el último bloque de audio
+  Uint64 cb_time;      // y su hora (para interpolar entre bloques)
   int loop_on;
   double loop_in, loop_out;
   int loop_idx;        // índice en LOOP_BEATS
@@ -131,7 +137,10 @@ double deck_beat_len(const Deck *dk);     // cuadros por golpe (del archivo)
 double deck_phase(const Deck *dk);        // 0..1 dentro del golpe
 double deck_phase4(const Deck *dk);       // 0..4 dentro del compás
 double deck_phase_diff(void);             // B respecto a A, en golpes (-0.5..0.5)
-void deck_sync_to(int d);
+void deck_sync_to(int d);                  // iguala tempo y fase (respetando sync_offset)
+double deck_heard_pos(const Deck *dk);     // posición que se está escuchando (resta la latencia)
+void grids_init(const char *path);         // archivo con las rejillas corregidas a mano
+void grid_save(const Track *t);
 void deck_set_loop(int d, int on);
 void deck_beat_jump(int d, float beats);
 void deck_update_sync(int d);
@@ -178,7 +187,7 @@ void app_toast(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void app_cfg_save(void);
 void app_close_menu(void);
 enum { BT_UP, BT_DOWN, BT_LEFT, BT_RIGHT, BT_A, BT_B, BT_X, BT_Y, BT_L1, BT_R1,
-       BT_L2, BT_R2, BT_SELECT, BT_START, BT_MENU, NBT };
+       BT_L2, BT_R2, BT_SELECT, BT_START, BT_MENU, BT_L3, BT_R3, BT_F1, BT_F2, NBT };
 
 // ui.c
 extern SDL_Renderer *R;
@@ -190,6 +199,14 @@ void ui_fill(int x, int y, int w, int h, SDL_Color c);
 void ui_rect(int x, int y, int w, int h, SDL_Color c);
 void ui_line(int x1, int y1, int x2, int y2, SDL_Color c);
 void ui_draw_main(int focus, const int param_sel[2], int shift, int single, double now);
+
+// modo GRID: ajustar la rejilla de un deck
+typedef struct {
+  int deck;            // -1 = apagado
+  int taps;            // taps en la serie actual
+  float tap_bpm;       // BPM medido con los taps
+} GridUi;
+extern GridUi GRID;
 
 enum { P_GAIN, P_HIGH, P_MID, P_LOW, P_FILTER, P_PITCH, P_LOOP, NPARAMS };
 extern const char *PARAM_NAME[NPARAMS];

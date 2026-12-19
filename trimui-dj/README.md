@@ -19,7 +19,8 @@ Reproductor de DJ de dos decks para la **Trimui Brick** con **Knulli**.
    /userdata/roms/ports/Torna.sh
    /userdata/roms/ports/torna/torna-aarch64
    ```
-2. Pon tu música en `/userdata/music` (o en cualquier carpeta: en la biblioteca, SELECT la guarda como carpeta de música).
+2. Pon tu música en la carpeta `music` de la partición **SHARE** de la tarjeta (`/userdata/music` en la Brick).
+   En la biblioteca, SELECT guarda otra carpeta como carpeta de música.
 3. En EmulationStation: **Ports > Torna** (actualiza la lista de juegos si no aparece).
 
 La configuración se guarda en `torna/torna.cfg` y el registro de errores en `torna/torna.log`.
@@ -44,8 +45,8 @@ Dentro de rekordbox ves tus **carpetas y playlists** en el mismo orden, y **toda
 **Preparar la memoria en rekordbox:** conecta la memoria USB (o la tarjeta SD) al computador,
 arrastra tus playlists al dispositivo en rekordbox (modo Export) y espera a que termine. Luego:
 - **USB por OTG**: conéctala a la Brick con un adaptador USB-C; Knulli la monta en `/media/...`.
-- **Sin adaptador**: copia las carpetas `PIONEER` y `Contents` de la memoria a la misma carpeta de la
-  tarjeta de la Brick (por ejemplo `/userdata/music/rekordbox/`) y elige esa carpeta como carpeta de música.
+- **Sin adaptador**: copia las carpetas `PIONEER` y `Contents` de la memoria directo dentro de
+  `SHARE/music/` en la tarjeta de la Brick. TORNA la detecta sola.
 
 Notas:
 - rekordbox 6/7 sigue escribiendo `export.pdb` (Device Library). Si en las preferencias de rekordbox
@@ -83,17 +84,30 @@ de reproducción acepte el mixer por USB. Si solo acepta estéreo, usa el preset
 
 | Botón | Acción |
 |---|---|
+| botón amarillo izquierdo / derecho | elegir deck A / B |
 | A | play / pausa |
 | B | CUE: sonando → vuelve al cue; en pausa → marca el cue y suena mientras lo mantienes |
 | X | SYNC on/off (el otro deck pasa a ser el maestro) |
 | Y | loop on/off (con la longitud de la perilla LOOP) |
-| L1 / R1 | elegir deck A / B |
+| L1 / R1 | también eligen deck A / B |
 | izquierda / derecha | elegir perilla |
 | arriba / abajo | girar la perilla (mantén para ir más rápido) |
-| L2 / R2 | sonando: nudge (frenar/empujar); en pausa: buscar hacia atrás/adelante |
+| L2 / R2 | sonando: frenar / empujar; en pausa: buscar hacia atrás / adelante |
 | START | menú: BIBLIOTECA / SALIDAS / AJUSTES (L1/R1 cambian la pestaña) |
 
-Con **SELECT** mantenido:
+### Joysticks: como tocar la tornamesa
+
+El joystick **izquierdo** controla el deck **A** y el **derecho** el deck **B**, sin importar qué deck esté elegido.
+
+| Movimiento | Sonando | En pausa |
+|---|---|---|
+| joystick solo, izquierda / derecha | frenar / empujar (más inclinación = más fuerte, hasta ±12 %) | mover despacio, para dejarlo justo en el golpe |
+| joystick **apretado** + izquierda / derecha | búsqueda rápida hacia atrás / adelante | búsqueda rápida (para llegar al lugar y marcar el CUE) |
+
+Con **SYNC** activo, el empujón **no apaga el sync**: lo que corriges queda como el nuevo desfase y el
+sync lo mantiene. Al apagar y volver a encender SYNC, el desfase vuelve a 0.
+
+### Con SELECT mantenido
 
 | Botón | Acción |
 |---|---|
@@ -101,15 +115,33 @@ Con **SELECT** mantenido:
 | arriba / abajo | volumen master |
 | L2 / R2 | saltar hacia atrás / adelante (longitud del loop, mínimo 1 golpe) |
 | X / Y | BPM ÷2 / ×2 (si la detección salió al doble o a la mitad) |
-| B | poner un golpe de la rejilla en la posición actual |
+| B | poner el golpe 1 del compás en lo que está sonando |
 | A | vista de dos decks / un deck grande |
+| **R1** | **modo GRID** para corregir la rejilla del deck elegido |
 
-En la biblioteca: A carga en el deck elegido (o entra a la carpeta/playlist), X en el A, Y en el B,
-B vuelve atrás, izquierda sube de carpeta, L2/R2 pasan de página.
-Un deck que está sonando no se puede cargar (para no cortar la mezcla).
+### Modo GRID: corregir la rejilla (SELECT + R1)
 
-Si los botones no corresponden (cada firmware los numera distinto):
-**START > AJUSTES > APRENDER BOTONES**, y pulsa cada botón que te pida. Se guardan en
+Para cuando un tema queda desfasado. Suena un metrónomo sobre el deck (agudo en el 1 del compás),
+así escuchas si la rejilla calza con el bombo.
+
+| Botón | Acción |
+|---|---|
+| A | play / pausa |
+| **Y** | **tap tempo**: toca con el bombo, **empezando en el 1** del compás. Con 4 taps ya ajusta BPM y rejilla; cuantos más, más preciso. Si dejas de tocar 2 s, la siguiente serie empieza de cero |
+| B | el golpe 1 del compás es lo que está sonando ahora |
+| izquierda / derecha | mover la rejilla 1 ms (mantén: 10 ms) |
+| arriba / abajo | BPM ±0.01 (mantén: ±0.1) |
+| L1 / R1 | BPM ÷2 / ×2 |
+| X | metrónomo on / off |
+| botones amarillos | cambiar al otro deck |
+| START | salir |
+
+Al salir, la rejilla se **guarda para ese tema** (en `torna/rejillas.txt`) y se usa cada vez que lo cargues,
+también por encima de la de rekordbox. El deck muestra la etiqueta **GRID**.
+
+Si los botones no corresponden (cada firmware los numera distinto), o si los **botones amarillos** o los
+**joysticks** no responden: **START > AJUSTES > APRENDER BOTONES**, y pulsa cada botón que te pida
+(al final te pide pulsar cada joystick, los botones amarillos y mover cada joystick a la derecha). Se guardan en
 `torna/controles.cfg`; borra ese archivo para volver a los de fábrica.
 
 ## Compilar
@@ -120,7 +152,8 @@ make brick      # binario aarch64 para la Brick (usa zig: pip install ziglang)
 make package    # dist/torna-knulli.zip
 ```
 
-En el PC: flechas, A/B/X/Y, Q/W = L1/R1, 1/2 = L2/R2, Shift = SELECT, Enter = START.
+En el PC: flechas, A/B/X/Y, Q/W = L1/R1, 1/2 = L2/R2, 3/4 = botones amarillos, Shift = SELECT,
+Enter = START, J/L = joystick izquierdo, F/H = joystick derecho, K/G = apretar joystick.
 Opciones de prueba: `./torna --window --load-a pista.wav --load-b otra.mp3 --play --sync`; F12 guarda una captura.
 `tools/rbdump.c` muestra lo que TORNA lee de una biblioteca de rekordbox (`make build/rbdump`).
 
