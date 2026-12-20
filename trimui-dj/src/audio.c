@@ -169,27 +169,12 @@ Track *track_load(const char *path, volatile float *progress, char *err, int err
 // análisis: forma de onda y tempo
 // ---------------------------------------------------------------------------
 
-static float comb_score(const float *on, int n, double period, double phase) {
-  float s = 0;
-  for (double x = phase; x < n - 1; x += period) {
-    int i = (int)x;
-    float f = (float)(x - i);
-    s += on[i] * (1 - f) + on[i + 1] * f;
-  }
-  return s;
-}
-
 void track_analyze(Track *t, int detect_bpm) {
   int n = (int)(t->frames / WF_HOP) + 1;
   t->wf_n = n;
   t->wf_amp = calloc(n, 1);
   t->wf_low = calloc(n, 1);
-  float *elow = calloc(n, sizeof(float));
-  float *eall = calloc(n, sizeof(float));
-  if (!t->wf_amp || !t->wf_low || !elow || !eall) {
-    free(elow); free(eall);
-    return;
-  }
+  if (!t->wf_amp || !t->wf_low) return;
 
   // filtro pasa bajos de un polo (~150 Hz) para separar los graves
   float a = 1.0f - expf(-2.0f * (float)M_PI * 150.0f / t->srate);
@@ -212,8 +197,6 @@ void track_analyze(Track *t, int detect_bpm) {
     float ratio = sa > 1e-9f ? sqrtf(sl / sa) : 0;
     if (ratio > 1) ratio = 1;
     t->wf_low[b] = (uint8_t)(ratio * 255);
-    elow[b] = sl;
-    eall[b] = sa;
   }
 
   // vista general
@@ -232,102 +215,16 @@ void track_analyze(Track *t, int detect_bpm) {
   }
 
   if (!detect_bpm) {
-    free(elow);
-    free(eall);
     return;
   }
 
-  // envolvente de ataques (graves pesan más)
-  float *on = calloc(n, sizeof(float));
-  if (!on) { free(elow); free(eall); return; }
-  for (int b = 1; b < n; b++) {
-    float dl = logf(1 + 1000 * elow[b]) - logf(1 + 1000 * elow[b - 1]);
-    float da = logf(1 + 1000 * eall[b]) - logf(1 + 1000 * eall[b - 1]);
-    on[b] = (dl > 0 ? dl : 0) + 0.5f * (da > 0 ? da : 0);
+  float bpm;
+  double first;
+  tempo_detect(t, &bpm, &first);
+  if (bpm > 0) {
+    t->bpm = bpm;
+    t->first_beat = first;
   }
-  free(elow);
-  free(eall);
-  // quitar la media local para que destaquen los golpes
-  {
-    float *tmp = malloc(n * sizeof(float));
-    if (tmp) {
-      int w = 16;
-      double acc = 0;
-      for (int b = 0; b < n; b++) {
-        acc += on[b];
-        if (b >= 2 * w + 1) acc -= on[b - 2 * w - 1];
-        int c = b < 2 * w + 1 ? b + 1 : 2 * w + 1;
-        tmp[b] = (float)(acc / c);
-      }
-      for (int b = 0; b < n; b++) {
-        int src = b + w < n ? b + w : n - 1;
-        float v = on[b] - tmp[src];
-        on[b] = v > 0 ? v : 0;
-      }
-      free(tmp);
-    }
-  }
-
-  // como mucho 4 minutos de análisis (desde el principio)
-  int na = n;
-  int maxb = (int)(240.0 * t->srate / WF_HOP);
-  if (na > maxb) na = maxb;
-
-  double hop_s = (double)WF_HOP / t->srate;
-  double best_bpm = 0;
-  {
-    double best = -1;
-    for (double bpm = 60; bpm <= 200; bpm += 0.5) {
-      double L = 60.0 / bpm / hop_s;
-      int li = (int)L;
-      float fr = (float)(L - li);
-      double s = 0;
-      for (int k = 1; k <= 4; k *= 2) {
-        int lk = (int)(L * k);
-        float fk = (float)(L * k - lk);
-        double sk = 0;
-        for (int i = 0; i + lk + 1 < na; i++)
-          sk += on[i] * (on[i + lk] * (1 - fk) + on[i + lk + 1] * fk);
-        s += sk / k;
-      }
-      (void)li; (void)fr;
-      // preferencia suave por tempos de baile (~125)
-      double pr = log2(bpm / 125.0);
-      s *= exp(-0.5 * pr * pr / (0.9 * 0.9));
-      if (s > best) { best = s; best_bpm = bpm; }
-    }
-  }
-
-  if (best_bpm > 0) {
-    while (best_bpm < 88) best_bpm *= 2;
-    while (best_bpm >= 176) best_bpm /= 2;
-    // ajuste fino con un peine de golpes: tempo y fase a la vez
-    double bestS = -1, fbpm = best_bpm, fph = 0;
-    for (double bpm = best_bpm - 1.5; bpm <= best_bpm + 1.5; bpm += 0.02) {
-      double P = 60.0 / bpm / hop_s;
-      for (double ph = 0; ph < P; ph += 0.5) {
-        double s = comb_score(on, na, P, ph);
-        if (s > bestS) { bestS = s; fbpm = bpm; fph = ph; }
-      }
-    }
-    double r = floor(fbpm + 0.5);
-    if (fabs(fbpm - r) < 0.06) {
-      // el tempo casi entero suele ser el real: recalcular la fase con él
-      fbpm = r;
-      double P = 60.0 / fbpm / hop_s;
-      bestS = -1;
-      for (double ph = 0; ph < P; ph += 0.25) {
-        double s = comb_score(on, na, P, ph);
-        if (s > bestS) { bestS = s; fph = ph; }
-      }
-    }
-    t->bpm = (float)fbpm;
-    double beat = 60.0 * t->srate / fbpm;
-    double fb = fph * WF_HOP - WF_HOP * 0.5;
-    while (fb < 0) fb += beat;
-    t->first_beat = fmod(fb, beat);
-  }
-  free(on);
 }
 
 // ---------------------------------------------------------------------------

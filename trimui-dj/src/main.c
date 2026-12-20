@@ -50,6 +50,7 @@ static int jog_sens = 3;     // 1..5
 static int deck_sel = 2;     // elegir deck: 0 botones amarillos, 1 L1/R1, 2 ambos
 static int param_sel[2] = {P_HIGH, P_HIGH};
 static int view_mode = 2;     // 0 dos decks, 1 un deck grande, 2 vertical
+static const float BPMR[4] = {70, 78, 88, 98};  // rango del detector: lo .. 2*lo
 static const char *VIEW_NAME[3] = {"dos decks", "un deck grande", "vertical"};
 static int running = 1;
 static double now_s;
@@ -193,8 +194,8 @@ static void cfg_save(void) {
   fprintf(f, "a_out=%d\na_route=%d\nb_out=%d\nb_route=%d\n", E.deck[0].out, E.deck[0].route, E.deck[1].out,
           E.deck[1].route);
   fprintf(f, "jog_src=%d\njog_swap=%d\njog_sens=%d\ndeck_sel=%d\n", jog_src, jog_swap, jog_sens, deck_sel);
-  fprintf(f, "pitch_range=%g\nbuffer=%d\nmaster=%g\nvista=%d\nmusic_dir=%s\n", E.pitch_range, E.buffer, E.master,
-          view_mode, music_dir);
+  fprintf(f, "pitch_range=%g\nbuffer=%d\nmaster=%g\nvista=%d\nbpm_min=%g\nmusic_dir=%s\n", E.pitch_range, E.buffer, E.master,
+          view_mode, bpm_range_lo, music_dir);
   fclose(f);
 }
 
@@ -220,6 +221,7 @@ static void cfg_load(void) {
     else if (!strcmp(k, "pitch_range")) E.pitch_range = (float)atof(v);
     else if (!strcmp(k, "buffer")) E.buffer = atoi(v);
     else if (!strcmp(k, "master")) E.master = (float)atof(v);
+    else if (!strcmp(k, "bpm_min")) { float f = (float)atof(v); if (f >= 60 && f <= 120) bpm_range_lo = f; }
     else if (!strcmp(k, "vista")) view_mode = (atoi(v) % 3 + 3) % 3;
     else if (!strcmp(k, "jog_src")) jog_src = atoi(v) % 3;
     else if (!strcmp(k, "jog_swap")) jog_swap = atoi(v) ? 1 : 0;
@@ -309,7 +311,7 @@ static void apply_preset(int p) {
 }
 
 enum { O_S1DEV, O_S1CH, O_S2ON, O_S2DEV, O_S2CH, O_AOUT, O_AROUTE, O_BOUT, O_BROUTE, O_PRESET, NOUT };
-enum { S_PITCH, S_BUFFER, S_MASTER, S_VIEW, S_LEARN, S_QUIT, NSET };
+enum { S_PITCH, S_BUFFER, S_MASTER, S_VIEW, S_BPMR, S_LEARN, S_QUIT, NSET };
 
 static void out_change(int dir) {
   switch (out_sel) {
@@ -430,6 +432,14 @@ static void set_change(int dir, int activate) {
     if (E.master > 1.5f) E.master = 1.5f;
     break;
   case S_VIEW: view_mode = (view_mode + dir + 3) % 3; break;
+  case S_BPMR: {
+    int i = 0;
+    for (int k = 0; k < 4; k++)
+      if (BPMR[k] == bpm_range_lo) i = k;
+    bpm_range_lo = BPMR[(i + dir + 4) % 4];
+    toast("se aplica a los temas que cargues desde ahora");
+    break;
+  }
   case S_LEARN: if (activate) learn_start(); break;
   case S_QUIT:
     if (activate) {
@@ -1198,6 +1208,8 @@ static void draw_menu(void) {
     snprintf(b, sizeof b, "%d", (int)(E.master * 100 + 0.5f));
     row(y, set_sel == S_MASTER, "VOLUMEN MASTER", b, M_TEXT); y += rh;
     row(y, set_sel == S_VIEW, "VISTA", VIEW_NAME[view_mode], M_TEXT); y += rh;
+    snprintf(b, sizeof b, "%d - %d", (int)bpm_range_lo, (int)(2 * bpm_range_lo));
+    row(y, set_sel == S_BPMR, "RANGO DE BPM", b, M_TEXT); y += rh;
     row(y, set_sel == S_LEARN, "APRENDER BOTONES", "pulsa A", M_TEXT); y += rh;
     row(y, set_sel == S_QUIT, "SALIR DE TORNA", quit_armed ? "pulsa A otra vez" : "pulsa A",
         quit_armed ? M_RED : M_TEXT);

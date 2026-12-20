@@ -145,6 +145,8 @@ void deck_set_loop(int d, int on);
 void deck_beat_jump(int d, float beats);
 void deck_update_sync(int d);
 Track *track_load(const char *path, volatile float *progress, char *err, int errlen);
+extern float bpm_range_lo;  // rango del detector de tempo: [lo, 2*lo)
+void tempo_detect(const Track *t, float *bpm, double *first_beat);
 void track_analyze(Track *t, int detect_bpm);
 
 // rekordbox.c

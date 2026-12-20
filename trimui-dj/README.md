@@ -6,7 +6,7 @@ Reproductor de DJ de dos decks para la **Trimui Brick** con **Knulli**.
 
 - Carga archivos **WAV**, **MP3** y **FLAC** desde carpetas o desde tu biblioteca de **rekordbox**
   (memoria USB exportada o colección en XML), con tus playlists, la rejilla de golpes y el memory cue.
-- Detecta el **BPM** y la rejilla de golpes, con forma de onda ampliada y vista general.
+- Detecta el **BPM**, la rejilla al milisegundo y el **golpe 1** del compás, con forma de onda ampliada y vista general.
 - **SYNC**: iguala el tempo y la fase con el otro deck, y mantiene la fase alineada mientras los dos suenan.
 - **Ruteo por deck**: cada deck elige su salida y sus canales, así cada uno entra a un canal distinto de tu mixer.
 - EQ de 3 bandas con corte total, filtro de una perilla (pasa bajos/pasa altos), gain, pitch (±8/16/50 %),
@@ -164,6 +164,22 @@ Si al asignar no aparece nada en "detectado:", ese botón no le llega a TORNA (p
 reservado por el sistema).
 
 Las asignaciones se guardan en `torna/controles.cfg`.
+
+### Detección de tempo
+
+Si el tema no trae rejilla de rekordbox ni una corregida por ti, TORNA la calcula al cargarlo:
+
+- busca los golpes con el espectro del audio (bombo y caja pesan más; el "bombeo" de un pad con
+  sidechain no lo confunde);
+- el BPM sale de comparar el tema consigo mismo a 1, 2, 3 y 4 golpes de distancia, y se afina con
+  todo el tema (acepta decimales, como 121.5 o 128.7);
+- la rejilla se ajusta al milisegundo en el ataque del golpe;
+- el **golpe 1** del compás se elige donde cambian la armonía y el bajo, y donde empieza a sonar el tema.
+
+**RANGO DE BPM** (START > AJUSTES): el BPM siempre queda dentro de este rango, para que no salga a la
+mitad o al doble. De fábrica es **88 - 176** (house, techno, drum & bass a 174). Para hip hop lento
+usa 70 - 140; para drum & bass a 175 o más, 98 - 196. Se aplica a los temas que cargues después.
+Si aun así sale a la mitad o al doble, corrígelo con SELECT + X / Y.
 
 ### Vistas (START > AJUSTES > VISTA, o SELECT + A)
 

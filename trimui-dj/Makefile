@@ -4,7 +4,7 @@
 #   make brick      compila para la Trimui Brick (aarch64) con zig
 #   make package    arma dist/ listo para copiar a la tarjeta SD
 
-SRC = src/main.c src/audio.c src/ui.c src/library.c src/rekordbox.c src/decoders.c
+SRC = src/main.c src/audio.c src/ui.c src/library.c src/rekordbox.c src/tempo.c src/decoders.c
 CFLAGS ?= -O2 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers
 SDL_CFLAGS ?= $(shell pkg-config --cflags sdl2)
 SDL_LIBS ?= $(shell pkg-config --libs sdl2)
@@ -31,6 +31,10 @@ $(SYSROOT)/.ok: tools/fetch_sdl_arm64.sh
 
 package: build/torna-aarch64
 	sh tools/package.sh
+
+build/bpmtest: tools/bpmtest.c src/audio.c src/tempo.c src/decoders.c src/rekordbox.c src/torna.h
+	mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -o $@ tools/bpmtest.c src/audio.c src/tempo.c src/decoders.c src/rekordbox.c $(SDL_LIBS) -lm
 
 build/rbdump: tools/rbdump.c src/rekordbox.c src/torna.h
 	mkdir -p build
