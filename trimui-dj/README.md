@@ -116,7 +116,7 @@ sync lo mantiene. Al apagar y volver a encender SYNC, el desfase vuelve a 0.
 | L2 / R2 | saltar hacia atrás / adelante (longitud del loop, mínimo 1 golpe) |
 | X / Y | BPM ÷2 / ×2 (si la detección salió al doble o a la mitad) |
 | B | poner el golpe 1 del compás en lo que está sonando |
-| A | vista de dos decks / un deck grande |
+| A | cambiar vista: vertical / dos decks / un deck grande |
 | **R1** | **modo GRID** para corregir la rejilla del deck elegido |
 
 ### Modo GRID: corregir la rejilla (SELECT + R1)
@@ -146,7 +146,8 @@ también por encima de la de rekordbox. El deck muestra la etiqueta **GRID**.
 | TORNAMESA | joysticks / L2-R2 / joysticks + L2-R2: qué controles hacen de plato |
 | JOYSTICKS | izq = deck A, der = deck B (o al revés) |
 | SENSIBILIDAD | 1 a 5: cuánto empuja o frena el joystick y qué tan rápido busca |
-| ELEGIR DECK CON | botones amarillos / L1-R1 / ambos |
+| ELEGIR DECK CON | botones DECK A/B / L1-R1 / ambos |
+| BOTON DECK A / B | el botón que elige cada deck (de fábrica, los amarillos). Pulsa **>** y luego el botón que quieras |
 
 Debajo está la lista de **todas las funciones** con el control asignado a cada una:
 
@@ -157,7 +158,20 @@ Debajo está la lista de **todas las funciones** con el control asignado a cada 
   (por ejemplo `botón 3 -> A`). Sirve para ver qué manda cada botón de tu Brick.
 - **ASISTENTE: TODOS** pide los controles uno por uno; **VOLVER A FÁBRICA** borra todas las asignaciones.
 
+TORNA lee todos los mandos conectados y además los dispositivos de entrada de Linux (`/dev/input`),
+así que también reconoce botones que vienen por otro dispositivo, como los amarillos de la Brick.
+Si al asignar no aparece nada en "detectado:", ese botón no le llega a TORNA (puede estar
+reservado por el sistema).
+
 Las asignaciones se guardan en `torna/controles.cfg`.
+
+### Vistas (START > AJUSTES > VISTA, o SELECT + A)
+
+- **vertical** (de fábrica): las dos formas de onda corren lado a lado de abajo hacia arriba,
+  con lo que viene debajo del cabezal; a los costados, la info y las perillas de cada deck,
+  y al centro abajo, la fase A/B y el crossfader.
+- **dos decks**: las formas de onda horizontales, una sobre la otra.
+- **un deck grande**: el deck elegido ocupa la pantalla.
 
 ## Compilar
 

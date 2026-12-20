@@ -198,7 +198,7 @@ void ui_text_clip(int x, int y, int scale, SDL_Color c, const char *s, int maxw)
 void ui_fill(int x, int y, int w, int h, SDL_Color c);
 void ui_rect(int x, int y, int w, int h, SDL_Color c);
 void ui_line(int x1, int y1, int x2, int y2, SDL_Color c);
-void ui_draw_main(int focus, const int param_sel[2], int shift, int single, double now);
+void ui_draw_main(int focus, const int param_sel[2], int shift, int view, double now);  // vista 0 dos decks, 1 uno grande, 2 vertical
 
 // modo GRID: ajustar la rejilla de un deck
 typedef struct {
