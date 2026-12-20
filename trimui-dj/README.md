@@ -4,7 +4,7 @@ Reproductor de DJ de dos decks para la **Trimui Brick** con **Knulli**.
 
 ![TORNA](captura.png)
 
-- Carga archivos **WAV** y **MP3** desde carpetas o desde tu biblioteca de **rekordbox**
+- Carga archivos **WAV**, **MP3** y **FLAC** desde carpetas o desde tu biblioteca de **rekordbox**
   (memoria USB exportada o colección en XML), con tus playlists, la rejilla de golpes y el memory cue.
 - Detecta el **BPM** y la rejilla de golpes, con forma de onda ampliada y vista general.
 - **SYNC**: iguala el tempo y la fase con el otro deck, y mantiene la fase alineada mientras los dos suenan.
@@ -29,7 +29,7 @@ La configuración se guarda en `torna/torna.cfg` y el registro de errores en `to
 
 Al abrir la biblioteca ves las **fuentes**:
 
-- **Carpetas**: navega la tarjeta y carga WAV/MP3 sueltos.
+- **Carpetas**: navega la tarjeta y carga WAV/MP3/FLAC sueltos.
 - **rekordbox USB**: una memoria USB o SD exportada desde rekordbox. TORNA la detecta sola si tiene
   `PIONEER/rekordbox/export.pdb` (busca en `/media/*`, `/userdata`, la carpeta de música y sus carpetas superiores).
 - **rekordbox XML**: un `.xml` exportado con *Archivo > Exportar colección en formato xml*, guardado en la
@@ -174,5 +174,5 @@ Opciones de prueba: `./torna --window --load-a pista.wav --load-b otra.mp3 --pla
 
 ## Código de terceros
 
-- [dr_mp3 y dr_wav](https://github.com/mackron/dr_libs) de David Reid: dominio público / MIT-0.
+- [dr_mp3, dr_wav y dr_flac](https://github.com/mackron/dr_libs) de David Reid: dominio público / MIT-0.
 - [font8x8](https://github.com/dhepper/font8x8) de Daniel Hepper: dominio público.

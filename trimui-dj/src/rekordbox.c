@@ -362,7 +362,7 @@ static void index_dir(const char *dir, int depth) {
     size_t l = strlen(de->d_name);
     if (l < 5) continue;
     const char *ext = de->d_name + l - 4;
-    if (strcasecmp(ext, ".mp3") && strcasecmp(ext, ".wav")) continue;
+    if (strcasecmp(ext, ".mp3") && strcasecmp(ext, ".wav") && strcasecmp(de->d_name + l - 5, ".flac")) continue;
     if (nfidx == cfidx) {
       int nc = cfidx ? cfidx * 2 : 512;
       FileIdx *n = realloc(fidx, nc * sizeof *n);

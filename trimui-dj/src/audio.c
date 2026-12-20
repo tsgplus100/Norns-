@@ -3,6 +3,7 @@
 #include "torna.h"
 #include "third_party/dr_mp3.h"
 #include "third_party/dr_wav.h"
+#include "third_party/dr_flac.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -104,8 +105,32 @@ Track *track_load(const char *path, volatile float *progress, char *err, int err
       *progress = 0.6f * got / frames;
     }
     drmp3_uninit(&m);
+  } else if (has_ext(path, ".flac")) {
+    drflac *fl = drflac_open_file(path, NULL);
+    if (!fl) {
+      snprintf(err, errlen, "no se pudo abrir el FLAC");
+      return NULL;
+    }
+    frames = (int64_t)fl->totalPCMFrameCount;
+    ch = fl->channels;
+    srate = fl->sampleRate;
+    if (frames <= 0 || ch < 1) {
+      drflac_close(fl);
+      snprintf(err, errlen, "FLAC vacío o sin largo conocido");
+      return NULL;
+    }
+    raw = malloc((size_t)frames * ch * sizeof(int16_t));
+    if (!raw) { drflac_close(fl); snprintf(err, errlen, "sin memoria"); return NULL; }
+    while (got < frames) {
+      int64_t want = frames - got < CHUNK ? frames - got : CHUNK;
+      drflac_uint64 n = drflac_read_pcm_frames_s16(fl, want, raw + got * ch);
+      if (n == 0) break;
+      got += n;
+      *progress = 0.6f * got / frames;
+    }
+    drflac_close(fl);
   } else {
-    snprintf(err, errlen, "solo WAV o MP3");
+    snprintf(err, errlen, "solo WAV, MP3 o FLAC");
     return NULL;
   }
 

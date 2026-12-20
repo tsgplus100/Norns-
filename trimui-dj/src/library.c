@@ -1,7 +1,7 @@
 // TORNA - pestaña BIBLIOTECA
 //
 // fuentes:
-//   - carpetas de la tarjeta (WAV / MP3)
+//   - carpetas de la tarjeta (WAV / MP3 / FLAC)
 //   - memorias USB o SD exportadas desde rekordbox (PIONEER/rekordbox/export.pdb)
 //   - colecciones de rekordbox exportadas como XML
 
@@ -144,7 +144,7 @@ static void show_sources(void) {
   view = V_SOURCES;
   clear_items();
   Item *it = add_item(K_SRC_FILES, "Carpetas");
-  if (it) snprintf(it->right, sizeof it->right, "WAV / MP3");
+  if (it) snprintf(it->right, sizeof it->right, "WAV / MP3 / FLAC");
   for (int i = 0; i < n_srcs; i++) {
     char l[300];
     if (srcs[i].xml) snprintf(l, sizeof l, "rekordbox XML  %.200s", srcs[i].path);
@@ -187,7 +187,8 @@ static void show_dir(const char *dir, const char *select_name) {
         add_item(K_DIR, de->d_name);
       } else {
         size_t l = strlen(de->d_name);
-        if (l > 4 && (!strcasecmp(de->d_name + l - 4, ".wav") || !strcasecmp(de->d_name + l - 4, ".mp3"))) {
+        if ((l > 4 && (!strcasecmp(de->d_name + l - 4, ".wav") || !strcasecmp(de->d_name + l - 4, ".mp3"))) ||
+            (l > 5 && !strcasecmp(de->d_name + l - 5, ".flac"))) {
           Item *it = add_item(K_FILE, de->d_name);
           if (it) snprintf(it->right, sizeof it->right, "%.1f MB", st.st_size / 1048576.0);
         }
