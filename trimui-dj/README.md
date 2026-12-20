@@ -8,6 +8,8 @@ Reproductor de DJ de dos decks para la **Trimui Brick** con **Knulli**.
   (memoria USB exportada o colección en XML), con tus playlists, la rejilla de golpes y el memory cue.
 - Detecta el **BPM**, la rejilla al milisegundo y el **golpe 1** del compás, con forma de onda ampliada y vista general.
 - **SYNC**: iguala el tempo y la fase con el otro deck, y mantiene la fase alineada mientras los dos suenan.
+  Si el tema del otro deck se termina, o cargas otro tema en ese deck, el SYNC se apaga solo y el deck
+  sigue al mismo tempo (el pitch no salta).
 - **Ruteo por deck**: cada deck elige su salida y sus canales, así cada uno entra a un canal distinto de tu mixer.
 - EQ de 3 bandas con corte total, filtro de una perilla (pasa bajos/pasa altos), gain, pitch (±8/16/50 %),
   loops de 1/8 a 32 golpes, CUE estilo CDJ, nudge, salto por golpes y crossfader.

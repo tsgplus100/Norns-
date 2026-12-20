@@ -363,6 +363,13 @@ void deck_poll_loaded(int d) {
   if (dk->load_state != TRACK_READY || !dk->pending) return;
   Track *old;
   engine_lock();
+  // el otro deck estaba siguiendo a este: ahora manda él, con el pitch que tenía
+  Deck *o = &E.deck[1 - d];
+  if (o->sync) {
+    o->sync = 0;
+    o->sync_trim = 0;
+    app_toast("SYNC apagado en el deck %c (sigue a %.1f BPM)", 'B' - d, deck_bpm(o));
+  }
   old = dk->track;
   dk->track = dk->pending;
   dk->pending = NULL;
@@ -458,6 +465,13 @@ double deck_phase_diff(void) {
 
 void deck_update_sync(int d) {
   Deck *me = &E.deck[d], *o = &E.deck[1 - d];
+  // el tema al que seguía se terminó: el SYNC se apaga y el tempo queda como estaba
+  if (me->sync && o->track && !o->playing && o->pos >= o->track->frames - 1) {
+    me->sync = 0;
+    me->sync_trim = 0;
+    app_toast("deck %c terminó: SYNC apagado en el deck %c", 'A' + 1 - d, 'A' + d);
+    return;
+  }
   if (!me->sync || !me->track || !o->track || me->track->bpm <= 0 || o->track->bpm <= 0) {
     me->sync_trim = 0;
     return;
