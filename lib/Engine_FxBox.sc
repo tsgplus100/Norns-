@@ -1,14 +1,20 @@
-// Engine_FxBox
-// motor de FXBOX para norns
+// Engine_FxBox 2.0
+// motor de FXBOX para norns: granulador estéreo para drones
 //
-// entrada estéreo + granulador de cinta
-//   -> drive -> modulación -> delay -> reverb -> EQ -> salida
+// la entrada estéreo se graba sin parar en una memoria de 30 s
+// (un búfer por canal). los granos leen de esa memoria:
 //
-// la cinta se carga entera en la RAM (canal 1 del archivo),
-// así que puede durar mucho más que el buffer de softcut.
+//   en vivo   los granos siguen a la entrada, un poco atrás
+//   stretch   la memoria se congela y los granos recorren los
+//             últimos N segundos (ventana) tantas veces más lento
+//             como diga el estiramiento
+//   congelar  el cabezal se detiene: un instante sostenido
+//
+// entrada seca + granos -> phaser -> delay -> reverb -> salida
 
 Engine_FxBox : CroneEngine {
-	var <synth, <buf, <posBus, saltos = 0;
+	classvar memoria = 30;
+	var <synth, <bufL, <bufR, <posBus;
 
 	*new { arg context, doneCallback;
 		^super.new(context, doneCallback);
@@ -17,151 +23,142 @@ Engine_FxBox : CroneEngine {
 	alloc {
 		var s = context.server;
 
-		// buffer vacío hasta que se cargue una cinta
-		buf = Buffer.alloc(s, s.sampleRate, 1);
-		posBus = Bus.control(s, 1);
+		bufL = Buffer.alloc(s, s.sampleRate * memoria, 1);
+		bufR = Buffer.alloc(s, s.sampleRate * memoria, 1);
+		posBus = Bus.control(s, 3);
 
-		SynthDef(\fxbox, {
-			arg inL, inR, out, buf, posBus,
-			inLevel = 1, outLevel = 1,
+		SynthDef(\fxbox2, {
+			arg inL, inR, out, bufL, bufR, posBus,
+			inLevel = 1, inMono = 0, dryLevel = 1, outLevel = 1,
 			// granulador
-			gLevel = 0, gDensity = 12, gSize = 0.2, gPitch = 0, gPitchRand = 0,
-			gPos = 0, gPosTrig = 0, gSpeed = 1, gJitter = 0.05, gSpread = 0.5,
-			gReverse = 0, gRandom = 1,
-			// drive
-			drvOn = 0, drvAmt = 0.3, drvTone = 6000, drvType = 0, drvMix = 1,
-			// modulación
-			modOn = 0, modType = 0, modRate = 0.5, modDepth = 0.5, modFb = 0.3, modMix = 0.5,
+			gLevel = 0.8, gDensity = 8, gSize = 0.6, gJitter = 0.3, gSpread = 0.5,
+			gPitch = 0, gPitchRand = 0, gScale = 0, gReverse = 0,
+			// stretch y congelar
+			stretchOn = 0, stretch = 8, window = 6, freeze = 0,
+			// phaser
+			phOn = 0, phRate = 0.1, phDepth = 0.7, phFb = 0.5, phMix = 0.5,
 			// delay
-			dlyOn = 0, dlyTime = 0.375, dlyFb = 0.4, dlyTone = 4000, dlyMix = 0.3, dlyPing = 0,
+			dlyOn = 0, dlyTime = 0.6, dlyFb = 0.5, dlyTone = 3500, dlyMix = 0.3, dlyPing = 1,
 			// reverb
-			revOn = 0, revSize = 0.7, revDamp = 0.4, revMix = 0.3,
-			// ecualizador
-			eqOn = 0, eqLow = 0, eqMidFreq = 1000, eqMid = 0, eqHigh = 0;
+			revOn = 1, revTime = 8, revDamp = 0.5, revMix = 0.35;
 
-			var input, src, frames, ptr, trig, dur, rate, pos, pan, grains;
-			var fbIn, x, wet, lfo, modDel, chorus, flange, trem, flangeOut;
-			var dlyIn, dl, dlyOut, rev;
+			var sr = SampleRate.ir, frames = BufFrames.kr(bufL);
+			var l, r, rec, wp, win, scanRate, scan, offset, maxRate, base;
+			var trig, dur, semis, rate, jit, pos, panL, panR, grains, norm;
+			var fbIn, x, lfo, freq, ph, dlyIn, dl, dlyOut, revL, revR, rev;
 
 			fbIn = LocalIn.ar(4);
 
-			// ---- entrada
-			input = [In.ar(inL), In.ar(inR)] * inLevel.lag(0.05);
+			// ---- entrada estéreo (o mono: el canal izquierdo a los dos lados)
+			l = In.ar(inL) * inLevel.lag(0.05);
+			r = Select.ar(inMono, [In.ar(inR), In.ar(inL)]) * inLevel.lag(0.05);
 
-			// ---- granulador de cinta
-			frames = BufFrames.kr(buf).max(1);
-			// cabezal: avanza por la cinta a la velocidad dada (0 = congelado);
-			// salta a gPos cada vez que cambia gPosTrig (un contador de saltos)
-			ptr = Phasor.ar(Changed.kr(gPosTrig), gSpeed.lag(0.1) * BufRateScale.kr(buf), 0, frames, gPos * frames);
-			Out.kr(posBus, A2K.kr(ptr) / frames);
+			// ---- memoria: graba siempre, salvo en stretch o congelada.
+			// sin grabar, cada cuadro se reescribe consigo mismo.
+			rec = (1 - stretchOn) * (1 - freeze);
+			wp = Phasor.ar(0, rec, 0, frames);
+			BufWr.ar(Select.ar(rec, [BufRd.ar(1, bufL, wp, 1, 1), l]), bufL, wp);
+			BufWr.ar(Select.ar(rec, [BufRd.ar(1, bufR, wp, 1, 1), r]), bufR, wp);
 
-			trig = Select.ar(gRandom, [Impulse.ar(gDensity), Dust.ar(gDensity)]);
-			dur = gSize.lag(0.05);
-			rate = (gPitch + (TRand.ar(-1, 1, trig) * gPitchRand)).midiratio
-				* BufRateScale.kr(buf)
-				* ((TRand.ar(0, 1, trig) < gReverse) * -2 + 1);
-			pos = ((ptr / frames) + (TRand.ar(-1, 1, trig) * gJitter / BufDur.kr(buf).max(0.01))).wrap(0, 1);
-			pan = TRand.ar(-1, 1, trig) * gSpread;
-			grains = GrainBuf.ar(2, trig, dur, buf, rate, pos, 4, pan, -1, 256);
-			// compensación aproximada del volumen según cuántos granos se superponen
-			grains = grains * (gDensity * dur).max(1).sqrt.reciprocal;
+			// ---- de dónde leen los granos
+			dur = gSize.lag(0.1);
+			maxRate = (gPitch.abs + gPitchRand).midiratio;
+			// en vivo: atrás del cabezal de grabación lo justo para no pisarlo
+			offset = ((dur * maxRate) + gJitter + 0.02) * sr;
+			// stretch: recorre la ventana a 1/estiramiento de velocidad,
+			// empezando cerca de lo último que entró
+			win = (window.clip(0.5, memoria - 2) * sr);
+			scanRate = stretch.max(1).reciprocal * (1 - freeze);
+			scan = Phasor.ar(stretchOn, scanRate, 0, win, win - offset.min(win * 0.5));
+			base = Select.ar(stretchOn, [wp - offset, wp - win + scan]);
 
-			src = input + (grains * gLevel.lag(0.05));
-
-			// ---- drive
-			x = src * (1 + (drvAmt.lag(0.05) * 30));
-			wet = Select.ar(drvType, [x.tanh, x.clip2(1), x.fold2(1), x.softclip]);
-			wet = LPF.ar(wet, drvTone.lag(0.05)) * (1 + (drvAmt.lag(0.05) * 3)).reciprocal * 0.9;
-			x = src + ((wet - src) * (drvMix * drvOn).lag(0.05));
-
-			// ---- modulación: chorus, flanger o trémolo
-			lfo = SinOsc.kr(modRate, [0, pi / 2]);
-			modDel = Select.kr(modType.min(1), [
-				0.015 + (lfo * modDepth * 0.008),   // chorus
-				0.003 + (lfo * modDepth * 0.0028)   // flanger
+			// ---- granos
+			trig = Dust.ar(gDensity.lag(0.1));
+			semis = Select.ar(gScale, [
+				TRand.ar(-1, 1, trig) * gPitchRand,
+				// octavas: la variación es la probabilidad de saltar
+				TIRand.ar(-1, 1, trig) * 12 * (TRand.ar(0, 24, trig) < gPitchRand),
+				// quintas y octavas
+				Select.ar(TIRand.ar(0, 4, trig), [DC.ar(-12), DC.ar(-5), DC.ar(7), DC.ar(12), DC.ar(19)])
+					* (TRand.ar(0, 24, trig) < gPitchRand)
 			]);
-			chorus = DelayC.ar(x, 0.05, modDel);
-			flange = DelayC.ar(x + (fbIn[0..1] * modFb.clip(0, 0.95)), 0.05, modDel);
-			trem = x * (1 - (modDepth * (lfo + 1) * 0.5));
-			flangeOut = Select.ar(modType.clip(0, 1) * (modType < 2), [DC.ar(0) ! 2, flange]);
-			wet = Select.ar(modType, [chorus, flange, trem]);
-			// el trémolo es todo efecto; chorus y flanger se mezclan
-			x = x + ((wet - x) * (Select.kr(modType >= 2, [modMix, 1]) * modOn).lag(0.05));
+			rate = (gPitch + semis).midiratio * ((TRand.ar(0, 1, trig) < gReverse) * -2 + 1);
+			jit = TRand.ar(0, 1, trig) * gJitter * sr;
+			pos = ((base - jit) / frames).wrap(0, 1);
+			// apertura 0: cada canal en su lado; 1: cada grano en cualquier lugar
+			panL = (TRand.ar(-1, 1, trig) * gSpread) - (1 - gSpread);
+			panR = (TRand.ar(-1, 1, trig) * gSpread) + (1 - gSpread);
+			grains = GrainBuf.ar(2, trig, dur, bufL, rate, pos, 4, panL, -1, 128)
+				+ GrainBuf.ar(2, trig, dur, bufR, rate, pos, 4, panR, -1, 128);
+			norm = (gDensity * dur).max(1).sqrt.reciprocal;
+			grains = grains * norm * gLevel.lag(0.05);
 
-			// ---- delay (con ping-pong opcional)
-			dlyIn = x + (fbIn[2..3] * dlyFb.clip(0, 1.05));
-			dl = DelayC.ar(dlyIn, 4, dlyTime.lag(0.3));
-			dl = HPF.ar(LPF.ar(dl, dlyTone.lag(0.05)), 60);
+			Out.kr(posBus, [A2K.kr(wp) / frames, A2K.kr(base / frames).wrap(0, 1), win / frames]);
+
+			x = ([l, r] * dryLevel.lag(0.05)) + grains;
+
+			// ---- phaser estéreo: seis pasa-todo barridos por un LFO,
+			// con los dos lados desfasados un cuarto de ciclo
+			lfo = SinOsc.kr(phRate.lag(0.1), [0, pi / 2]) * 0.5 + 0.5;
+			freq = 120 * (2 ** (lfo * phDepth.lag(0.1) * 5.5));
+			ph = x + (fbIn[0..1] * phFb.clip(0, 0.9));
+			6.do { ph = BAllPass.ar(ph, freq, 0.8) };
+			x = x + ((ph - x) * (phMix * phOn).lag(0.05) * 0.5);
+
+			// ---- delay estéreo (ping-pong opcional)
+			dlyIn = x + (fbIn[2..3] * dlyFb.clip(0, 1.0));
+			dl = DelayC.ar(dlyIn, 4, dlyTime.lag(0.5));
+			dl = HPF.ar(LPF.ar(dl, dlyTone.lag(0.05)), 50);
 			dlyOut = Select.ar(dlyPing, [dl, dl.reverse]).tanh;
 			x = x + (dl * (dlyMix * dlyOn).lag(0.05));
 
-			LocalOut.ar(flangeOut ++ dlyOut);
+			LocalOut.ar(ph ++ dlyOut);
 
-			// ---- reverb
-			rev = FreeVerb2.ar(x[0], x[1], 1, revSize.lag(0.1), revDamp.lag(0.1));
-			x = (x * (1 - (revMix * revOn).lag(0.05))) + (rev * (revMix * revOn).lag(0.05));
+			// ---- reverb larga: una GVerb por canal, cruzadas
+			revL = GVerb.ar(x[0], 60, revTime.lag(0.5), revDamp, 0.5, 15, 0, 0.4, 1, 100);
+			revR = GVerb.ar(x[1], 60, revTime.lag(0.5), revDamp, 0.5, 15, 0, 0.4, 1, 100);
+			rev = ((revL * [1, 0.35]) + (revR * [0.35, 1])) * 0.25;
+			x = (x * (1 - ((revMix * revOn).lag(0.05) * 0.5))) + (rev * (revMix * revOn).lag(0.05));
 
-			// ---- ecualizador de tres bandas
-			wet = BLowShelf.ar(x, 200, 1, eqLow.lag(0.05));
-			wet = BPeakEQ.ar(wet, eqMidFreq.lag(0.05), 1, eqMid.lag(0.05));
-			wet = BHiShelf.ar(wet, 4000, 1, eqHigh.lag(0.05));
-			x = Select.ar(eqOn, [x, wet]);
-
-			// ---- salida
 			x = LeakDC.ar(x) * outLevel.lag(0.05);
-			Out.ar(out, Limiter.ar(x, 0.98, 0.01));
+			Out.ar(out, Limiter.ar(x, 0.95, 0.01));
 		}).add;
 
 		s.sync;
 
-		synth = Synth.new(\fxbox, [
+		synth = Synth.new(\fxbox2, [
 			\inL, context.in_b[0].index,
 			\inR, context.in_b[1].index,
 			\out, context.out_b.index,
-			\buf, buf,
+			\bufL, bufL, \bufR, bufR,
 			\posBus, posBus.index
 		], context.xg);
 
-		// un comando por cada parámetro del synth
 		[
-			\inLevel, \outLevel,
-			\gLevel, \gDensity, \gSize, \gPitch, \gPitchRand, \gSpeed, \gJitter,
-			\gSpread, \gReverse, \gRandom,
-			\drvOn, \drvAmt, \drvTone, \drvType, \drvMix,
-			\modOn, \modType, \modRate, \modDepth, \modFb, \modMix,
+			\inLevel, \inMono, \dryLevel, \outLevel,
+			\gLevel, \gDensity, \gSize, \gJitter, \gSpread,
+			\gPitch, \gPitchRand, \gScale, \gReverse,
+			\stretchOn, \stretch, \window, \freeze,
+			\phOn, \phRate, \phDepth, \phFb, \phMix,
 			\dlyOn, \dlyTime, \dlyFb, \dlyTone, \dlyMix, \dlyPing,
-			\revOn, \revSize, \revDamp, \revMix,
-			\eqOn, \eqLow, \eqMidFreq, \eqMid, \eqHigh
+			\revOn, \revTime, \revDamp, \revMix
 		].do({ arg name;
 			this.addCommand(name, "f", { arg msg; synth.set(name, msg[1]); });
 		});
 
-		// salta el cabezal de la cinta a una posición (0-1)
-		this.addCommand(\seek, "f", { arg msg;
-			saltos = saltos + 1;
-			synth.set(\gPos, msg[1], \gPosTrig, saltos);
-		});
+		// borra la memoria
+		this.addCommand(\clear, "", { bufL.zero; bufR.zero; });
 
-		// carga una cinta: ruta, cuadros máximos (-1 = entera)
-		this.addCommand(\load, "si", { arg msg;
-			var path = msg[1].asString, maxFrames = msg[2].asInteger;
-			if(maxFrames <= 0, { maxFrames = -1 });
-			Buffer.readChannel(s, path, 0, maxFrames, [0], { arg b;
-				var old = buf;
-				buf = b;
-				saltos = saltos + 1;
-				synth.set(\buf, b, \gPos, 0, \gPosTrig, saltos);
-				old.free;
-				postln("FxBox: cinta cargada, " ++ b.duration.round(0.1) ++ " s");
-			});
-		});
-
-		this.addPoll(\pos, { posBus.getSynchronous });
+		// cabezal de grabación, cabezal de los granos y ancho de la ventana (0-1)
+		this.addPoll(\rec_pos, { posBus.getnSynchronous(3)[0] });
+		this.addPoll(\grain_pos, { posBus.getnSynchronous(3)[1] });
+		this.addPoll(\window_size, { posBus.getnSynchronous(3)[2] });
 	}
 
 	free {
 		synth.free;
-		buf.free;
+		bufL.free;
+		bufR.free;
 		posBus.free;
 	}
 }
