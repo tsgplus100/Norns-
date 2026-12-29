@@ -1,4 +1,4 @@
--- FXBOX 2.0
+-- FXBOX 2.1
 -- granulador estéreo para drones
 -- sobre la entrada de audio
 --
@@ -37,6 +37,27 @@
 --           (K2 cambia destino)
 -- SALIDA    entrada / salida
 --
+-- MIDI CC: desde el CC 20
+-- (se cambia en PARAMETERS >
+-- MIDI), en este orden:
+-- 20 granos     21 densidad
+-- 22 tamaño     23 dispersión
+-- 24 estiram.   25 ventana
+-- 26 reverb mz. 27 delay mz.
+-- 28 seca       29 apertura
+-- 30 tono       31 variación
+-- 32 phaser vel 33 phaser prof
+-- 34 phaser mz. 35 delay tiempo
+-- 36 delay fb   37 reverb dur.
+-- 38-40 profundidad LFO 1-3
+-- 41 STRETCH    42 congelar
+-- 43 phaser on  44 delay on
+-- 45 reverb on
+-- (interruptores: 64+ = on)
+-- además, cualquier parámetro
+-- se asigna con PARAMETERS >
+-- MAP de norns.
+--
 -- más opciones en PARAMETERS
 -- (entrada mono, intervalos,
 -- reversa, forma de los LFO...)
@@ -53,7 +74,7 @@
 
 engine.name = "FxBox"
 
-local VERSION = "2.0"
+local VERSION = "2.1"
 
 -- ===========================================================================
 -- estado
@@ -166,6 +187,65 @@ local function opcion(id, nombre, opciones, def, cmd)
   params:set_action(id, function(x) engine[cmd](x - 1) end)
 end
 
+-- ===========================================================================
+-- MIDI: cada CC, desde el "CC inicial", mueve un parámetro en este orden.
+-- con un controlador de 8 perillas en CC 20-27 tienes los primeros 8.
+-- ===========================================================================
+local MIDI_CC = {
+  "granos", "densidad", "tamano", "dispersion",
+  "estiramiento", "ventana", "rev_mezcla", "dly_mezcla",
+  "seca", "apertura", "tono", "variacion",
+  "ph_vel", "ph_prof", "ph_mezcla", "dly_tiempo",
+  "dly_fb", "rev_dur", "lfo1_prof", "lfo2_prof", "lfo3_prof",
+  -- interruptores: 64 o más enciende
+  "stretch_on", "congelar", "ph_on", "dly_on", "rev_on",
+}
+local midi_dispositivo = nil
+local aviso, aviso_vida = "", 0   -- el último CC recibido, en pantalla
+
+local function recibir_midi(data)
+  local msg = midi.to_msg(data)
+  if msg.type ~= "cc" then return end
+  local canal = params:get("midi_canal")
+  if canal > 1 and msg.ch ~= canal - 1 then return end
+  local id = MIDI_CC[msg.cc - params:get("midi_cc") + 1]
+  if id == nil then return end
+  local p = params:lookup_param(id)
+  if p.controlspec then
+    params:set_raw(id, msg.val / 127)
+  elseif params:get("midi_botones") == 1 then
+    -- mantener: encendido mientras el CC esté en 64 o más
+    params:set(id, msg.val >= 64 and 2 or 1)
+  elseif msg.val >= 64 then
+    -- alternar: cada pulsación cambia el estado
+    params:set(id, params:get(id) == 2 and 1 or 2)
+  end
+  aviso = "CC" .. msg.cc .. " " .. p.name .. " " .. params:string(id)
+  aviso_vida = 1.5
+end
+
+local function conectar_midi(n)
+  if midi_dispositivo then midi_dispositivo.event = nil end
+  midi_dispositivo = midi.connect(n)
+  midi_dispositivo.event = recibir_midi
+end
+
+local function agregar_midi()
+  local nombres = {}
+  for i = 1, 16 do
+    local v = midi.vports[i]
+    nombres[i] = i .. ": " .. ((v and v.name) or "-")
+  end
+  params:add_group("fxbox_midi", "MIDI", 4)
+  params:add_option("midi_disp", "dispositivo", nombres, 1)
+  params:set_action("midi_disp", conectar_midi)
+  local canales = { "todos" }
+  for i = 1, 16 do canales[i + 1] = tostring(i) end
+  params:add_option("midi_canal", "canal", canales, 1)
+  params:add_number("midi_cc", "CC inicial", 0, 127 - #MIDI_CC + 1, 20)
+  params:add_option("midi_botones", "interruptores", { "mantener", "alternar" }, 1)
+end
+
 local function agregar_parametros()
   params:add_separator("fxbox_titulo", "FXBOX " .. VERSION)
 
@@ -229,6 +309,8 @@ local function agregar_parametros()
       cs(0.005, 5, "exp", 0, ({ 0.05, 0.13, 0.02 })[i], "Hz"), hz)
     params:add_control("lfo" .. i .. "_prof", "profundidad", cs(0, 1, "lin", 0.01, 0.3), pct)
   end
+
+  agregar_midi()
 end
 
 -- ===========================================================================
@@ -306,6 +388,7 @@ local function animar(dt)
   energia = energia + (nivel - energia) * (nivel > energia and 0.35 or 0.06)
   fondo = fondo + (energia - fondo) * 0.02
   destello = destello * 0.88
+  aviso_vida = math.max(0, aviso_vida - dt)
 
   for c = 1, COLUMNAS do
     local col = lluvia[c]
@@ -501,6 +584,9 @@ function redraw()
 
   -- arriba: página y estado
   rotulo(1, 7, pg.nombre .. " " .. pagina .. "/" .. #PAGINAS, 15)
+  if aviso_vida > 0 then
+    rotulo(127, 15, aviso, math.min(15, math.floor(aviso_vida * 12)), true)
+  end
   if pg.lfo then
     rotulo(127, 7, "> " .. params:string("lfo" .. pg.lfo .. "_destino"),
       destino(pg.lfo) and 15 or 4, true)
