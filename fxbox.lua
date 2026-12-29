@@ -1,4 +1,4 @@
--- FXBOX 1.0
+-- FXBOX 1.1
 -- caja de efectos estéreo
 -- con granulador de cinta
 --
@@ -11,7 +11,8 @@
 --   de esa página
 -- K2 enciende / apaga el
 --   efecto de la página
---   (en CINTA: salto al azar)
+--   (en CINTA: elegir cinta,
+--   en GRANOS: salto al azar)
 -- K3 congela la cinta
 --   (el avance se guarda; al
 --   descongelar vuelve a él)
@@ -31,9 +32,14 @@
 -- EQ       graves / agudos
 -- EQ 2     frec. medios / medios
 --
--- la cinta: PARAMETERS >
--- FXBOX > cinta. elige un WAV
+-- la cinta: K2 en la página
+-- CINTA, o PARAMETERS > CINTA
+-- > cinta. elige un WAV
 -- (por ejemplo de audio/tape).
+-- ojo: FXBOX no oye lo que
+-- suena en el menú TAPE de
+-- norns; carga el archivo aquí
+-- y detén TAPE.
 -- se carga entera en la RAM,
 -- así que puede durar mucho
 -- más que el buffer de softcut:
@@ -56,7 +62,9 @@
 
 engine.name = "FxBox"
 
-local VERSION = "1.0"
+local fileselect = require "fileselect"
+
+local VERSION = "1.1"
 
 -- ===========================================================================
 -- estado
@@ -136,6 +144,12 @@ end
 
 local function saltar()
   params:set("posicion", math.random())
+end
+
+local function elegir_cinta()
+  fileselect.enter(_path.audio .. "tape/", function(ruta)
+    if ruta ~= nil and ruta ~= "cancel" then params:set("cinta", ruta) end
+  end)
 end
 
 local function agregar_parametros()
@@ -227,8 +241,8 @@ end
 -- ===========================================================================
 local PAGINAS = {
   { nombre = "NIVELES", e2 = "entrada", e3 = "salida" },
-  { nombre = "CINTA", e2 = "posicion", e3 = "avance", k2 = saltar },
-  { nombre = "GRANOS", e2 = "granos", e3 = "densidad" },
+  { nombre = "CINTA", e2 = "posicion", e3 = "avance", k2 = elegir_cinta },
+  { nombre = "GRANOS", e2 = "granos", e3 = "densidad", k2 = saltar },
   { nombre = "GRANOS 2", e2 = "tamano", e3 = "dispersion" },
   { nombre = "TONO", e2 = "tono", e3 = "variacion" },
   { nombre = "ESPACIO", e2 = "apertura", e3 = "reversa" },
@@ -358,7 +372,11 @@ function redraw()
   screen.level(congelada and 15 or 5)
   screen.move(0, 17)
   local nom = nombre_cinta
-  if #nom > 18 then nom = nom:sub(1, 17) .. "~" end
+  if dur_cinta == 0 then
+    -- sin cinta: decir cómo elegir una
+    screen.level(pg.nombre == "CINTA" and 15 or 5)
+    nom = pg.nombre == "CINTA" and "K2: elegir cinta" or (nom .. " (CINTA > K2)")
+  elseif #nom > 18 then nom = nom:sub(1, 17) .. "~" end
   screen.text(nom)
   screen.move(128, 17)
   screen.text_right(dur_cinta > 0 and (minutos(pos * dur_cinta) .. "/" .. minutos(dur_cinta)) or "")
